@@ -1,7 +1,10 @@
 # Datasets
 
 Publicly available Bruker/ParaVision datasets used with **pvraw** — in the
-automated test suite and/or for manual validation during development.
+automated test suite and/or for manual validation during development. For a broader
+community index of Bruker ParaVision pulse sequences, software readers, and reference
+datasets (308 curated entries), see
+[CoBrALab/bruker-catalogue](https://github.com/CoBrALab/bruker-catalogue).
 
 None of the raw data is committed to this repository. The test suite fetches what
 it needs from public sources at runtime (see `tests/conftest.py`), and any locally
@@ -38,9 +41,19 @@ Public datasets pulled locally to develop or verify a change; not part of CI.
 | Dataset | ParaVision | Source | License | Notes |
 |---|---|---|---|---|
 | `bruker2nifti_qa` | PV5/6 | [gitlab.com/naveau/bruker2nifti_qa](https://gitlab.com/naveau/bruker2nifti_qa) (git-LFS) | see repo | Materialized at `testdata/bruker2nifti_qa/` (~340 MB LFS): 4 studies — Cyceron_DWI, Cyceron_MultiEcho, McGill_Orientation (×2). Source of the `cyceron_*` header stubs in `pv6/headers/`. Converts in the full sweep; a couple of derived DWI reconstructions fail on a missing `VisuAcqGradEncoding`. |
-| MRIReco.jl test data | PV6.0.1 + PV360 V3.4 | [media.tuhh.de/ibi/mrireco/MRIRecoTestData.tar.gz](http://media.tuhh.de/ibi/mrireco/MRIRecoTestData.tar.gz) (`sha256 c5a421aab7f3ea3fb20c469704db33c17b659861d9d77dbd29e353db2d5c8fc7`) | see MRIReco.jl | Bruker scans: 2D/3D FLASH, 2D RARE, 3D UTE (radial + traj), PV360 CS FLASH. Surfaced/validated the headerless-`2dseq`, single-slice→3D, per-reco-params, and handle-leak fixes. |
+| MRIReco.jl test data | PV6.0.1 + PV360 V3.4 | [media.tuhh.de/ibi/mrireco/MRIRecoTestData.tar.gz](http://media.tuhh.de/ibi/mrireco/MRIRecoTestData.tar.gz) (also [zenodo.org/records/24178207](https://zenodo.org/records/24178207)) | CC-BY-4.0 | Bruker scans: 2D/3D FLASH, 2D RARE, 3D UTE (radial + traj), PV360 CS FLASH. Surfaced/validated the headerless-`2dseq`, single-slice→3D, per-reco-params, and handle-leak fixes. |
 | Aswendt GFAP PT 4wks | PV6.0.1 | [gin.g-node.org/Aswendt_Lab/2021_Aswendt_GFAP_PT_4wks](https://gin.g-node.org/Aswendt_Lab/2021_Aswendt_GFAP_PT_4wks) — DOI [10.12751/g-node.yzjhz3](https://doi.gin.g-node.org/10.12751/g-node.yzjhz3) | **CC BY-NC-SA 4.0** | Longitudinal mouse stroke study (raw Bruker + processed NIfTI), 82 GiB total via git-annex. One study pulled via GIN `/raw/` for validation; exposed the dangling-symlink `_fetch_dir` crash. NonCommercial → not suitable as a CI fixture. |
-| PCI Standard Datasets | PV360 3.5 / 3.6 / 3.7 | Bruker download table ([login-gated page](https://www.bruker.com/protected/en/services/communities/pci-community/paravision-versions/paravision-standard-datasets.html); forum thread [988](https://pci-community.com/t/standard-datasets-for-pv360-3-5-3-6/988)) | **Bruker login; NOT re-hostable** — Bruker legal has not approved public mirroring ("please refrain from uploading the data to other servers") | 35 datasets on an ex-vivo mouse-head phantom: FLASH 2D/3D/iso, RARE T1/T2, MSME, MGE (positive & all echoes), EPI, DTI (30-dir, single & multi-shell), 3D UTE, PRESS. Downloaded to git-ignored `testdata/bruker_pv360_standard/` (2.1 GB, one `.PvDatasets` each). All 35 convert; surfaced the single-slice ISA parametric-map affine bug (fixed in #31). |
+| `pvconv` legacy examples | PV2.1.1 + PV5.1 | [github.com/matthew-brett/pvconv](https://github.com/matthew-brett/pvconv) (`eg/`) | BSD / Artistic | 5 **big-endian** PV2.1.1 scans (`sample.001`: `BYTORDA=big`, `RECO_byte_order=bigEndian`, `PR_STA[15]=1`, `##ORIGIN= Bruker Medizintechnik GMBH`, `imnd` coexisting with PVM `method`, numeric `d3proc` `DATTYPE=3`/`SEQTYPE=0`, stubbed 0-byte `2dseq`) plus 1 PV5.1 scan (`BadBanana_01`). |
+| ITK Bruker test data | PV3.0.1 + PV5.1/6.0 | [github.com/InsightSoftwareConsortium/ITK](https://github.com/InsightSoftwareConsortium/ITK) (`Testing/Data/Input/DCB120604.t61`) | Apache-2.0 | Legacy **PV3.0.1** `imnd` (`MSME_TOMO`) with real `2dseq`, no `visu_pars`, symbolic `d3proc` (`DATTYPE=ip_short`, `SEQTYPE=slices`), `SUBJECT_version_nr=2`, little-endian. |
+| `dicomifier` test dataset | PV5.1 + PV6.0.1 | [github.com/fli-iam/dicomifier-data](https://github.com/fli-iam/dicomifier-data) & [ICube Nextcloud](https://iris.icube.unistra.fr/nextcloud/s/qGD3XgXoLbF9D8w) (~3.8 GB) | CeCILL-B | 20 PV5.1 + 43 PV6.0.1 scans (`FAIR_RARE`, `DtiStandard`, `DtiEpi`, `RAREVTR`, `FieldMap`, plus 4 unacquired scans lacking `ACQ_sw_version`) with reference DICOM/NIfTI conversions. |
+| `acidoCEST_MRI_Matlab` | PV6.0.1 | [github.com/CAMEL-MartyPagel/acidoCEST_MRI_Matlab](https://github.com/CAMEL-MartyPagel/acidoCEST_MRI_Matlab) (`Example Data/`) | see repo | 62 MB PV6.0.1 CEST study (`cestFISP_Pagel5`, RARE, FLASH). |
+| `CheShImP` example data | PV360 3.4 | [github.com/DavidGomezCabeza/CheShImP](https://github.com/DavidGomezCabeza/CheShImP) (`ExampleData/`, DOI [10.34810/data2815](https://dataverse.csuc.cat/citation?persistentId=doi:10.34810/data2815)) | CC0-1.0 | 261 MB **PV360 3.4** (`VisuVersion=7`, `Head_Supine`, 15-field `ACQ_ScanPipeJobSettings`, `SW_h=0`): 2D `ProtonLocaliser` + CSI with `fid_proc.64` and multi-RF-channel `ACQ_ReceiverSelectPerChan`. |
+| `MRS4Brain` demo data | PV360 1.1 / 3.3 / 3.5 | [github.com/MRS4Brain/MRS4Brain-toolbox](https://github.com/MRS4Brain/MRS4Brain-toolbox) (`Demo/`, [zenodo.org/records/19469077](https://zenodo.org/records/19469077)) | CC-BY-4.0 | 2.0 GB **PV360 1.1** (`VisuVersion=4`, 13-field `ACQ_ScanPipeJobSettings`, **`Foot_Prone`** 2D RARE & 3D CSI), **PV360 3.3** (`VisuVersion=6`, 15-field, **`Foot_Prone`** dSPECIAL DWS), and **PV360 3.5** (`VisuVersion=8`, 16-field, SPECIAL SVS & MRSI); includes `rawdata.Navigator`, `fid_proc.64`, `fid_refscan.64`, and `pv2tsdata/<procno>/` (`DTYPA=2` & `DTYPA=0`). |
+| Torino Fat-Correction CEST | PV360 1.1 | [github.com/cim-unito/Fat-Correction](https://github.com/cim-unito/Fat-Correction) | not stated | 33 MB (2 zipped 7 T PV360 1.1 CEST studies, 22 scans, `Head_Supine`, `SUBJECT_version_nr=3`, `VisuVersion=4`, plain `pulseprogram`, EXPNO `visu_pars`, and a complete `900001/` `B0Map-ADJ_B0MAP` adjustment EXPNO). |
+| Yale SLIM ²H DMI fixture | PV6.0 | [osf.io/64qzy](https://osf.io/64qzy/) (`DataFigure04.zip`, 17.6 MB) | not stated | 4 T PV6.0 3D ¹H FLASH + 3D ²H DMI (`acqp`, `method`, `fid`, plus SLIM `fidorig`/`fidslim`). |
+| Yale BioImage Suite Web fixture | PV6.0.1 | [github.com/bioimagesuiteweb/test](https://github.com/bioimagesuiteweb/test) (`testdata/bruker_exp`) | not stated | Compact 11.7 T PV6.0.1 MSME (`TmDOTP`) regression fixture with gold-standard converted NIfTI/JSON outputs. |
+| Montrazi DMI CSI-SSFP | PV6.0.1 | [github.com/montrazi/pro_DMI_SSFP_RK_SK_SpecRecon](https://github.com/montrazi/pro_DMI_SSFP_RK_SK_SpecRecon) (1.1 GB) | not stated | 57 PV6.0.1 `Head_Prone` ²H CSI-SSFP mouse tumor/pancreas scans. |
+| PCI Standard Datasets | PV360 3.5 / 3.6 / 3.7 | Bruker download table ([login-gated page](https://www.bruker.com/protected/en/services/communities/pci-community/paravision-versions/paravision-standard-datasets.html); forum thread [988](https://pci-community.com/t/standard-datasets-for-pv360-3-5-3-6/988)) | **Bruker login; NOT re-hostable** — Bruker legal has not approved public mirroring ("please refrain from uploading the data to other servers") | 35 datasets on an ex-vivo mouse-head phantom: FLASH 2D/3D/iso, RARE T1/T2, MSME, MGE (positive & all echoes), EPI, DTI (30-dir, single & multi-shell), 3D UTE, PRESS. Downloaded to git-ignored `testdata/bruker_pv360_standard/` (2.1 GB archives, 4.8 GB with extracted 3.6). All 35 convert; surfaced the single-slice ISA parametric-map affine bug (fixed in #31) and verified PV360 3.5–3.7 `VisuCorePosition` stability. |
 
 > Local, non-public acquisitions under `resources/testdata/` — `pv6/full/mch_dev_022` and
 > `new-orientation/` (CIC phantom / plantest studies) — are intentionally omitted:
@@ -68,31 +81,35 @@ fixtures. The sweep surfaced several conversion bugs, each fixed in its own PR.
 | DCE-MRI FUS BBB | PV7.0.0 (9.4T) | [13683103](https://zenodo.org/records/13683103) (`ISIBrno_FUS_DCEMRI_v2.zip`, 4.1 GB) | CC-BY-4.0 | 3D FLASH GASOS DCE + IRLL, 11 mouse studies (63 scans). All convert cleanly. |
 | HP ¹³C static CSI | PV7.0.0 (7T) | [20429962](https://zenodo.org/records/20429962) (zip, 29 MB) | CC-BY-4.0 | Hyperpolarized ¹³C-pyruvate mouse abdomen. Image scans convert; CSI spectroscopic frames cleanly rejected (no crash). |
 | Operando thermocell | PV6-era | [5565584](https://zenodo.org/records/5565584) (zip, 260 MB) | CC-BY-4.0 | Electrochemical-cell MRI (temperature/redox maps), 939 scans, 934 convert. 5 empty reconstructions (all-zero-byte pdata) surfaced the `visu_pars`-is-list crash (fixed in #40). |
+| MP2RAGE CS 360 (`a_MP2RAGE_CS_360`) | PV360 3.5 | [16413108](https://zenodo.org/records/16413108) (627 MB) | CC-BY-4.0 | 3D MP2RAGE compressed-sensing + fully sampled scans (`Head_Supine`, `VisuVersion=8`, 16-field `ACQ_ScanPipeJobSettings`, `PVM_EncCS*`). Companion data for `CRMSB/SEQ_BRUKER_a_MP2RAGE_CS_360`. |
+| Pulseq on Bruker | PV360 3.5 | [22976086](https://zenodo.org/records/22976086) (280 MB) | CC-BY-4.0 | PV360 3.5 Pulseq radial golden/uniform, Cartesian, and 3D MP2RAGE raw scans with `pulseq_exp.seq`/`ppg`, `*.mrd`, `grad.input`/`output`, and `precom.output`. |
+| MRSI semiLASER (PV5.1) | PV5.1 | [18461488](https://zenodo.org/records/18461488) (`zoo220623.eB3.zip`, 195 MB) | CC-BY-4.0 | Spectroscopic (non-image): PV5.1 MRSI semiLASER, CSI-PRESS, Fastmap, and TopSpin `ser`/`acqu*`/`proc*`/`outd` alongside single-FID reference `fid` files. |
+| CRMSB Subspace MESE | PV6.0.1 | [10610639](https://zenodo.org/records/10610639) (`20230317_085834_AT_MSME_CS_44_1_1.zip`, 236 MB) | CC-BY-4.0 | 3D MESE T2-mapping raw Bruker dataset (`Head_Prone`, PV6.0.1). |
 
 > **Searched but not raw ParaVision (excluded):** several large "Bruker + MRI"
-> Zenodo hits ship **derived** NIfTI/MINC, not raw studies — e.g. the forepaw
+> Zenodo hits ship **derived** NIfTI/MINC or `.mat`, not raw studies — e.g. the forepaw
 > 14.1T electrostimulation dataset ([14793797](https://zenodo.org/records/14793797):
 > BIDS `*_bold`/`*_dwi` NIfTI with `.bval`/`.bvec`, no `2dseq`), Alvino/Gini
 > rs-fMRI mouse ([14534419](https://zenodo.org/records/14534419) /
-> [14534751](https://zenodo.org/records/14534751), 80 GB), and the
-> Mouse-Imaging-Centre `.mnc` records. The `MRSI-semiLASER`
-> ([18461488](https://zenodo.org/records/18461488)) data is spectroscopic
-> (non-image). The BrukerAPI records
+> [14534751](https://zenodo.org/records/14534751), 80 GB), diffusion MRS STEAM
+> ([23906192](https://zenodo.org/records/23906192): MATLAB `.mat` only), bare `2dseq`
+> without metadata ([4950954](https://zenodo.org/records/4950954)), and the
+> Mouse-Imaging-Centre `.mnc` records. The BrukerAPI records
 > ([4048286](https://zenodo.org/records/4048286) /
 > [4048253](https://zenodo.org/records/4048253) /
 > [4522220](https://zenodo.org/records/4522220)) are already the CI fixtures listed above.
 
-## Candidate datasets (found in the PCI-Community forum; not yet used)
+## Candidate datasets (not yet pulled locally)
 
-From [pci-community.com](https://pci-community.com/) (Bruker Preclinical Imaging
-Community; membership/login required). Bruker sample data and community
-reconstruction repos that could extend coverage — none verified against
-pvraw yet.
+Public or PCI-Community-referenced repositories that could further extend coverage:
 
 | Dataset | ParaVision | Source | Access / license | Notes |
 |---|---|---|---|---|
-| `SEQ_BRUKER_a_MP2RAGE_CS_360` | PV360 | [github.com/CRMSB/SEQ_BRUKER_a_MP2RAGE_CS_360](https://github.com/CRMSB/SEQ_BRUKER_a_MP2RAGE_CS_360) | public (see repo) | MP2RAGE compressed-sensing sequence + Julia recon and example Bruker images (BIDS export). Verify it ships raw data. |
 | `SEQ_BRUKER_A_MP2RAGE_CS_PUBLIC` | PV6.0.1 | [github.com/aTrotier/SEQ_BRUKER_A_MP2RAGE_CS_PUBLIC](https://github.com/aTrotier/SEQ_BRUKER_A_MP2RAGE_CS_PUBLIC) | public (see repo) | MP2RAGE CS reconstruction + `pdata/$N` example. |
-| `acidoCEST_MRI_Matlab` | — | [github.com/CAMEL-MartyPagel/acidoCEST_MRI_Matlab](https://github.com/CAMEL-MartyPagel/acidoCEST_MRI_Matlab) | public (see repo) | AcidoCEST analysis code "includes example data". |
 | `Bruker_EPI_Reco` | — | [github.com/maximeYon/Bruker_EPI_Reco](https://github.com/maximeYon/Bruker_EPI_Reco) | public (see repo) | Bruker EPI reconstruction (double-sampling); may include sample raw data. |
-| DWwave diffusion | PV6.0.1 | [osf.io/t9vqn](https://osf.io/t9vqn) | public (see project) | Arbitrary-waveform diffusion (EPI / spin-echo) sequence project. |
+| `spec2nii_test_data` (`bruker/`) | PV6.0.1, PV360 1.1 / 3.5 | [git.fmrib.ox.ac.uk/wclarke/spec2nii_test_data](https://git.fmrib.ox.ac.uk/wclarke/spec2nii_test_data) (git-LFS, 154 MB) | BSD-3-Clause | MRS test fixtures (`PV-6.0.1`, `PV-360.1.1`, `PV-360.3.5`); skipped locally due to FMRIB GitLab LFS throttling (versions already covered by `MRS4Brain`). |
+| TRISTAN-Liver rat DCE-MRI | PV6.0.1 | [zenodo.org/doi/10.5281/zenodo.10886556](https://zenodo.org/doi/10.5281/zenodo.10886556) (PCI-Community topic [1086](https://pci-community.com/t/software-resources-a-workflow-for-assessment-of-drug-induced-liver-injury-in-rat-models-using-dce-mri/1086)) | public (Zenodo) | PV6.0.1 T2-RARE and 3D FLASH DCE-MRI sequence files & SOPs (companion CSV signal datasets: Zenodo `7506968`, `7838397`). |
+| EPFL CIBM Fast MRSI community | PV360 | [zenodo.org/communities/mrs_cibm_mri-epfl](https://zenodo.org/communities/mrs_cibm_mri-epfl/records) (PCI-Community topic [1464](https://pci-community.com/t/fast-mrsi-protocols-and-data-processing/1464)) | public (Zenodo) | ¹H and ²H fast MRSI protocols, live demos, and `MRS4Brain-toolbox` archive (`19469077`, already pulled via GitHub `MRS4Brain`). |
+| AMIRE / AIDAqc multi-site benchmarks | PV6.0.1, PV360 3.5–3.6 | [gin.g-node.org/Aswendt_Lab/2023_Kalantari_AIDAqc](https://gin.g-node.org/Aswendt_Lab/2023_Kalantari_AIDAqc) (5.2 GB) & [2026_Yague_AIDAqc_Phantom](https://gin.g-node.org/Aswendt_Lab/2026_Yague_AIDAqc_Phantom) (152 GiB) | **CC-BY-NC-SA-4.0** | Multi-site raw Bruker phantom/QA archives across 8–21 international centers (indexed in `CoBrALab/bruker-catalogue`; NonCommercial). |
+| CRMSB Subspace DWI | PV360 | [zenodo.org/records/22751780](https://zenodo.org/records/22751780) (4.06 GB) | CC-BY-4.0 | Ex vivo mouse brain raw 3D diffusion spin-echo (fully sampled + 12× undersampled; indexed in `CoBrALab/bruker-catalogue`). |
+| DWwave diffusion | PV6.0.1 | [osf.io/t9vqn](https://osf.io/t9vqn) | private / HTTP 401 | Arbitrary-waveform diffusion (EPI / spin-echo) sequence project (returned HTTP 401 on public API check). |

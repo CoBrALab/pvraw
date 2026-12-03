@@ -1,36 +1,41 @@
 # Bruker ParaVision Raw Data Format
 
-Complete documentation of the Bruker preclinical MRI raw data format as used by ParaVision 5.x and
-6.x, with version-specific notes for ParaVision 360 (1.0–3.7) and ParaVision 7.0.
+Complete documentation of the Bruker preclinical MRI, MRS, and multimodality (PET/CT) raw data
+format as used by ParaVision 5.x and 6.x, with version-specific coverage for legacy ParaVision
+2.x–4.x, ParaVision 7.0, and ParaVision 360 (1.0–3.7).
 
 This is a generic specification of the format, independent of any particular dataset. It is
 derived from the official Bruker documentation — the File Formats manual (`D01_FileFormats.pdf`
 for PV6, `D12_FileFormats.pdf` for PV5.1), the Parameter Reference (`D02_PvParams.pdf` /
-`D13_PvParams.pdf`), the Image Reconstruction manual (`D07_ImageReco.pdf`), and the
-XWIN-NMR/TopSpin `fileform.pdf` — and the enum names and values are taken verbatim from the
-ParaVision C headers that define them (`recotyp.h`, `acqutyp.h`, `d3typ.h`, `Visu/VisuTypes.h`,
-`Visu/VisuDefines.h`, `Reco/RecoStageTyp.h`, and the `PvmTypes/*.h` toolbox headers). Where the
-file-format manual and the on-disk parameter file disagree on spelling (e.g. the manual's
-`RECO_word_type` vs the stored `RECO_wordtype`), both forms are noted.
+`D13_PvParams.pdf`), the Image Reconstruction manual (`D07_ImageReco.pdf`), the PV2.1
+MicroImaging manual (`Z31722`), the XWIN-NMR/TopSpin `fileform.pdf`, and TopSpin 4's
+`Bruker_NMR_Data_Formats.pdf` (P/N H177795, Dec 2020) — and the enum names and values are taken
+verbatim from the ParaVision C headers that define them (`recotyp.h`, `acqutyp.h`, `d3typ.h`,
+`Visu/VisuTypes.h`, `Visu/VisuDefines.h`, `Reco/RecoStageTyp.h`, and the `PvmTypes/*.h` toolbox
+headers). Where the file-format manual and the on-disk parameter file disagree on spelling (e.g.
+the manual's `RECO_word_type` vs the stored `RECO_wordtype`), both forms are noted.
 
 The core format (directory layout, JCAMP-DX parameter files, `fid`/`2dseq` binary layouts)
 follows the Bruker manuals and headers. The ParaVision 360 specifics follow that version's own
-Programming & Administration manual — chapter "Data Formats" (§4.12 in the 3.6/3.7 manuals) and
-"ParaVision Parameters" (§4.13) — cross-checked against real ParaVision 360 data: the public
-PV360 3.6 standard-protocol set
-([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData)), the PV360 3.4
-scan in the MRIReco.jl test data
-([media.tuhh.de/ibi/mrireco/MRIRecoTestData.tar.gz](http://media.tuhh.de/ibi/mrireco/MRIRecoTestData.tar.gz)),
-and — where marked — Bruker's PV360 standard datasets for 360.3.5 and 360.3.7 (PCI community
-download; Bruker login required).
+Programming & Administration manual — chapter "Data Formats" (§4.12 in the 3.6/3.7 manuals),
+"ParaVision Parameters" (§4.13), "Pipeline Acquisition" and "Digital Filtering" (§4.11.1.5–6),
+and "Spectroscopy Data Files" (§2.12.33.4) — together with the PV360 3.6/3.7 Distribution Notes
+(recording format-affecting changes back to PV360 1.0/2.0/3.0), cross-checked against real
+ParaVision data spanning PV 2.1.1 through PV360 3.7: public PV2.1.1 (`pvconv`), PV3.0.1 (`ITK`),
+PV5.1/6.0.1/7.0.0 Zenodo and GitHub/GitLab collections, PV360 1.1/3.3/3.5 (`MRS4Brain`), PV360
+3.4 (`MRIReco.jl`, `CheShImP`), PV360 3.5 (Zenodo `16413108`, `22976086`), PV360 3.6
+([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData)), and — where
+marked — Bruker's PV360 standard datasets for 360.3.5–360.3.7 (PCI community download; Bruker
+login required).
 
 Two classes of statement here are **not** manual-derived, and are marked as such where they
-appear: the sequence-specific auxiliary files that no Bruker manual covers (`traj`, `b0`,
-`fid.navFid`, `trace.*` and `*.flt` — see
-[Section 3.5](#35-method-specific-auxiliary-files); note `rawdata.Navigator` and
-`rawdata.DriftCompensation` *are* documented for PV360, and `fid.spiral`'s content and
-acquisition order are documented in the PV5.1 Method Descriptions manual), and the size formulas,
-which are derived from the documented layouts rather than quoted.
+appear: the sequence-specific auxiliary files that no Bruker manual covers (`traj`, `trajDC`,
+`b0`, `fid.navFid`, `trace.*`, `*.flt`, and `luta` — see
+[Section 3.5](#35-method-specific-auxiliary-files); note `rawdata.Navigator`,
+`rawdata.DriftCompensation`, `fid_proc.64`, `fid_refscan.64`, and `pv2tsdata/<procno>/` *are*
+documented for PV360, and `fid.spiral`'s content and acquisition order are documented in the
+PV5.1 Method Descriptions manual), and the size formulas, which are derived from the documented
+layouts rather than quoted.
 
 ## Table of Contents
 
@@ -87,6 +92,8 @@ which are derived from the documented layouts rather than quoted.
   - [7.9 Acquisition Parameters (VisuAcquisition)](#79-acquisition-parameters-visuacquisition)
   - [7.10 Slice Packages](#710-slice-packages)
   - [7.11 Coil Parameters (VisuCoilTransmit/VisuCoilReceive)](#711-coil-parameters-visucoiltransmitvisucoilreceive)
+  - [7.12 Spectroscopy Parameters (VisuMrs, PV360)](#712-spectroscopy-parameters-visumrs-pv360)
+  - [7.13 CT and PET VISU Parameters (VisuCt / VisuPt, PV360)](#713-ct-and-pet-visu-parameters-visuct--visupt-pv360)
 - [8. D3/d3proc Parameters (Legacy Image Display)](#8-d3d3proc-parameters-legacy-image-display)
 - [9. Subject File](#9-subject-file)
 - [10. Image Reconstruction Pipeline](#10-image-reconstruction-pipeline)
@@ -100,6 +107,8 @@ which are derived from the documented layouts rather than quoted.
   - [Cross-version commonalities](#cross-version-commonalities)
   - [13.1 ParaVision 360](#131-paravision-360)
   - [13.2 ParaVision 7.0](#132-paravision-70)
+  - [13.3 Legacy ParaVision (PV2.x, PV3.x, PV4.x)](#133-legacy-paravision-pv2x-pv3x-pv4x)
+  - [13.4 Multimodality CT and PET Formats (PV360)](#134-multimodality-ct-and-pet-formats-pv360)
 - [14. Worked Examples (Size Calculations)](#14-worked-examples-size-calculations)
   - [14.1 fid size](#141-fid-size--2d-multi-slice-multi-channel)
   - [14.2 2dseq size](#142-2dseq-size--magnitude-vs-complex)
@@ -135,10 +144,11 @@ or exhaustive inventory. Their version-specific directory tables compare as foll
 
 | Version | Dataset path | Study-level changes | EXPNO raw-data model and additions | Manual-listed PROCNO files |
 |---------|--------------|---------------------|------------------------------------|----------------------------|
+| PV2.x–PV4.x (legacy) | `<DiskUnit>/data/<user>/nmr/<name>/<expno>/pdata/<procno>` | `subject` (no `AdjResult/` or `ResultState`) | `fid`; legacy `imnd` (pre-PVM) alongside early PVM `method` from PV2.1+; no job files or `configscan` | `2dseq`, `reco`, `d3proc`, optional `procs`/`meta`/`roi`; **no `visu_pars` or `id` in PV2–3** (`visu_pars` `VisuVersion=1` introduced in PV4) |
 | PV5.1 | `<DiskUnit>/data/<user>/nmr/<name>/<expno>/pdata/<procno>`; `<name>` max. 15 characters | `subject`, `AdjStatePerStudy` | `fid`; no job files or `configscan` | `2dseq`, `id`, `d3proc`, `meta`, `procs`, `reco`, `visu_pars`, `roi`, `isa`, `fun/` |
-| PV6 | `<DataPath>/<name>/<expno>/pdata/<procno>`; `<name>` max. 64 characters | Adds `ResultState`, `AdjResult/`, `ScanProgram.scanProgram` | `fid` for non-job acquisition; `rawdata.jobN` for job acquisition; adds `configscan` | Drops `meta`; adds method-specific `methReco`; retains `d3proc` only for legacy datasets; otherwise the PV5.1 inventory |
-| PV7 | Same path and 64-character limit as PV6 | Same manual-listed study inventory as PV6 | Same `fid` / `rawdata.jobN` split and `configscan` as PV6 | Same manual-listed inventory as PV6 |
-| PV360 1.0–3.7 | Same path and 64-character limit as PV6/PV7 | Adds `study.MR`, `study.PT`, and `AdjProtocol/` | `rawdata.<title>` only (`job0`, `Navigator`, `DriftCompensation` listed); adds experiment-level `visu_pars` | `2dseq`, `id`, `methreco`, `reco`, `visu_pars` |
+| PV6 | `<DataPath>/<name>/<expno>/pdata/<procno>`; `<name>` max. 64 characters | Adds `ResultState`, `AdjResult/`, `ScanProgram.scanProgram` | `fid` for non-job acquisition; `rawdata.jobN` for job acquisition; adds `configscan` and experiment-level `visu_pars` (observed 100% on disk) | Drops `meta`; adds method-specific `methReco`; retains `d3proc` only for legacy datasets; otherwise the PV5.1 inventory |
+| PV7 | Same path and 64-character limit as PV6 | Same manual-listed study inventory as PV6 | Same `fid` / `rawdata.jobN` split, `configscan`, and experiment-level `visu_pars` as PV6 | Same manual-listed inventory as PV6 |
+| PV360 1.0–3.7 | Same path and 64-character limit as PV6/PV7 | Adds `study.MR`, `study.PT`, `shim`, and `AdjProtocol/` | `rawdata.<title>` only (`job0`, `Navigator`, `DriftCompensation` listed); experiment-level `visu_pars` listed in manuals (written on disk in PV360 1.1, generally omitted on reconstructed PV360 3.3–3.7 scans); PV360 3.0+ adds `pv2tsdata/<procno>/` on TopSpin export | `2dseq`, `id`, `methreco`, `reco`, `visu_pars`; PV360 3.0+ spectroscopy adds `fid_proc.64` / `fid_refscan.64` |
 
 Sources: PV5.1 D12 §12.1, Tables 12.1–12.4 (pp. D-12-1–D-12-5); PV6 D01 §1.1,
 Tables 1.1–1.4 (pp. D-1-1–D-1-6); PV7 Programming & Administration Manual §3.3.1,
@@ -163,6 +173,7 @@ of that database record which is exported to a file.
     ScanProgram.scanProgram    # Scan-program info from the database (XML) [PV6+; valid only once the study is complete]
     study.MR                   # MRI study hardware context (MR Extended STUDY_MODALITY) [PV360]
     study.PT                   # PET study hardware context (PET Extended STUDY_MODALITY) [PV360]
+    shim                       # Stored shim settings (SHIMS group: SHIM_State, N_SHIMS_av, SHIM_Identifiers, ACQ_basic_shim) [PV360 §4.13.5.4.1]
     AdjProtocols/              # Protocol parameter files for performed adjustments [PV360; on-disk spelling — all available PV360 manuals (1.0–3.7) spell it AdjProtocol]
     Mapshim/<n>/               # [observed, PV7] MapShim work directory: Smat/Cmat shim matrices (.bin + .asc), ShimStatistics.txt, shimstat-report.parfile, LSSU-Regularization.txt (Zenodo 20429962)
     1/                         # First experiment (EXPNO=1)
@@ -219,11 +230,12 @@ Each experiment directory (numbered starting from 1) contains the acquisition da
 ```
 <EXPNO>/
     acqp                   # Acquisition parameters (ACQP group)
-    method                 # Method-specific parameters (MethodClass)
+    method                 # Method-specific parameters (MethodClass) [PV2.1+ PVM methods]
+    imnd                   # Legacy pre-PVM imaging method parameters (IMND_* group) [PV2–PV3; may coexist in other EXPNOs beside PVM method]
     fid                    # Raw acquisition data (binary) - non-job-based acquisition
     rawdata.job0           # Job-based raw data (binary) [PV6+]
     rawdata.job1           # Additional raw data jobs [PV6+]
-    pulseprogram           # Pulse program source code (created when acquisition completes) [PV5.1–PV7 on disk; PV360 writes pulseprogram.precomp instead, see Section 13.1]
+    pulseprogram           # Pulse program source code (created when acquisition completes) [PV5.1–PV7 and PV360 1.1 on disk; PV360 3.3+ writes pulseprogram.precomp and lists/pp/<seq>.ppg instead, see Section 13.1]
     spnamN                 # Shape pulse definitions used during acquisition (N = 0,1,2,...) — JCAMP-DX 5.00 Shape Data, not a 4.24 parameter list (see the note in Section 2.1)
     configscan             # Scan-specific configuration, e.g. coil and operation mode (CONFIG_SCAN) [PV6+]
     AdjStatePerScan        # Info about the last per-scan adjustments (AdjStatePerScan group)
@@ -231,7 +243,11 @@ Each experiment directory (numbered starting from 1) contains the acquisition da
     uxnmr.info             # [observed] Acquisition info (XWIN-NMR/TopSpin compatibility)
     uxnmr.par              # [observed] Acquisition parameters (XWIN-NMR/TopSpin compatibility)
     specpar                # [observed] Spectrometer parameters
-    visu_pars              # (Experiment-level) Visu parameters - documented for PV360; used when the image is not reconstructed
+    visu_pars              # Experiment-level Visu parameters — written on disk in 100% of sampled PV6.0/6.0.1/7.0.0/360.1.1 EXPNOs (1,563/1,563) holding core VISU metadata; documented in PV360 manuals for un-reconstructed scans, but generally omitted on reconstructed PV360 3.3–3.7 scans (1/119)
+    TimeStamps.txt         # Per-scan acquisition timestamps in seconds relative to ACQ_abs_time, tagged by job title (written when ACQ_ScanPipeJobSettings[].logTimeStamp enables LOG_file; PV360 §4.11.1.5)
+    pv2tsdata/<procno>/    # TopSpin export tree created by PV360 3.0+ "Export/Load In TopSpin" (acqu/acqus/proc/procs + 64-bit double fid/ser zero-filled to 1 kB; §2.12.33.4)
+    acqp.out               # [observed, PV360] Acquisition output parameter snapshot
+    shimcondition          # [observed, PV360] Per-scan shim condition record
     traj                   # [observed] k-space trajectory (binary, float64) - non-Cartesian methods (UTE/ZTE/Spiral)
     PowAdjustment/<n>/Results     # [observed, PV7] per-adjustment JCAMP results written by power adjustments (ActChan, SESumProfile, STESumProfile, ...) — Zenodo 20429962
     SetupPulsePower/<n>/Profiles  # [observed, PV7] pulse-power adjustment profiles (same study)
@@ -280,8 +296,15 @@ Each reconstruction directory contains the processed image data:
     meta                   # ParaVision/TopSpin marker via MAGIC NUMBER [PV5, legacy]
     roi                    # Region-of-interest definitions (ROI group)
     isa                    # Image Sequence Analysis tool status (ISA group)
-    fun/                   # Functional imaging tool files (directory) — observed contents: default.frm, default.slc, default.stm (Zenodo 4048286)
+    luta                   # [observed, PV5.1 ISA] 1,024-byte binary color lookup table (256 entries of 4-byte R, G, B, index tuples for parametric-map display)
+    fun/                   # Functional imaging tool files (directory) — PV5.1–PV7 only (FUN Tool removed in PV360; PCI-Community topic 1432); observed contents: default.frm, default.slc, default.stm (Zenodo 4048286)
+    fid_proc.64            # Combined/accumulated/corrected 64-bit double spectroscopy FIDs [PV360 3.0+, §2.12.33.4]
+    fid_refscan.64         # Combined 64-bit double spectroscopy reference scan FID [PV360 3.0+, §2.12.33.4]
+    reco.out               # [observed, PV360] Reconstruction output snapshot
+    MxiAcqReco.log         # [observed, PV360] Acquisition/reconstruction text log (older PV360 also writes MrAcqReco.log)
+    reports/               # [observed, PV360] Adjustment/processing report bundles (e.g. MapShimReport1/)
     dicom/                 # DICOM export directory (written on export, not at reconstruction) — see below
+    nifti/                 # NIfTI-1/2 export directory (written on export by PV360, not at reconstruction; §2.15.7)
 ```
 
 > **PV5 vs PV6:** In ParaVision 5.x every PROCNO carries a `d3proc` (and a `meta`), as the D3
@@ -293,9 +316,14 @@ Each reconstruction directory contains the processed image data:
 >
 > Every entry in these listings is optional in the manuals' own framing ("may contain"), and
 > derived PROCNOs bear that out: parameter-map and ISA PROCNOs carry `2dseq` and `visu_pars` but
-> **no `reco`**, since nothing was reconstructed from raw data there. The dependable minimum for
-> reading image data is therefore `2dseq` + `visu_pars`; expect `reco` for primary
-> reconstructions only.
+> **no `reco`**, since nothing was reconstructed from raw data there. Bruker likewise confirms
+> that registering an image series in PV360 (`DSetServer.RegisterImageSeries`) requires **only
+> `2dseq` and `visu_pars`** (`id`, `reco`, `methreco`, and `reco.out` are not required;
+> PCI-Community topic 1072). The dependable minimum for reading image data is therefore `2dseq` +
+> `visu_pars`; expect `reco` for primary reconstructions only. Note also that when online
+> reconstruction (`ACQ_ScanOnlineReco = Yes`) runs in PV360, the primary Magnitude `2dseq` grows
+> incrementally during acquisition while secondary Phase/Prototype Reconstructions are written
+> only after scan completion (PCI-Community topic 1365).
 
 **Auxiliary PROCNO parameter files.** The smaller files above hold:
 
@@ -325,6 +353,20 @@ Each reconstruction directory contains the processed image data:
   ([Zenodo 4522220](https://zenodo.org/records/4522220),
   [gitlab.com/naveau/bruker2nifti_qa](https://gitlab.com/naveau/bruker2nifti_qa),
   [Zenodo 3823441](https://zenodo.org/records/3823441)).
+- **`nifti/`** — NIfTI files written on *export* by ParaVision 360 (§2.15.7; spectroscopy export
+  is not supported). Configurable as uncompressed NIfTI-1 (`.nii` or `.hdr`+`.img`) or NIfTI-2
+  (`.nii`); gzip-compressed `.nii.gz` is not natively supported by PV360 export (PCI-Community
+  topic 1190). When the export option *Store Real World Values* is enabled, voxel values are
+  written as 64-bit floating-point (`double`) with `VisuCoreDataSlope`/`VisuCoreDataOffs`
+  applied; when disabled, the output datatype matches the reconstruction word type.
+- **High-numbered adjustment EXPNOs (`900000/`, `900001/`, …).** ParaVision reserves EXPNOs
+  starting at `900000` for internal automatic adjustment acquisitions — verified on disk in PV360
+  1.1 (`torino_fat_cest` `900001/`: `ACQ_method=<Bruker:FieldMap>`,
+  `VisuAcquisitionProtocol=<B0Map-ADJ_B0MAP>`, `VisuExperimentNumber=900001`, 3D `64×64×64`).
+  Depending on study cleanup, these directories either hold a complete adjustment scan (`acqp`,
+  `2dseq`, `visu_pars`) or remain as empty `900000/pdata/1/` placeholders (observed in PV6.0.1
+  studies). Parsers iterating over numeric EXPNO directories must handle directories that lack
+  `acqp` or contain empty `pdata/` subtrees without aborting the study.
 
 ---
 
@@ -369,13 +411,16 @@ Three details of this envelope matter to a parser:
   `$$ File finished by PARX at ...` line after it; PV5.1 files end at `##END=`, as do
   TopSpin-written files in any version. Do not treat `##END=` as EOF, and do not reject a file
   that has content after it.
-- **`##ORIGIN` is not a stable identifier.** PV5.1 through PV360 3.5 write
-  `Bruker BioSpin MRI GmbH`; PV360 3.6 and later write `Bruker BioSpin GmbH & Co. KG`. The old
-  form is verified in public PV5.1 ([Zenodo 4048286](https://zenodo.org/records/4048286)),
-  PV6.0.1 ([Zenodo 4048253](https://zenodo.org/records/4048253)) and PV360 3.4 (MRIReco.jl test
-  data) files, the new form in the public PV360 3.6 set
-  ([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData)); that 3.5 is
-  the last old-form version is observed in Bruker's login-gated 360.3.5 standard dataset.
+- **`##ORIGIN` is not a stable identifier.** Legacy PV2.1.1 writes
+  `Bruker Medizintechnik GMBH` (pre-BioSpin, observed in `pvconv` `sample.001`); PV3.0.1 through
+  PV360 3.5 write `Bruker BioSpin MRI GmbH`; PV360 3.6 and later write
+  `Bruker BioSpin GmbH & Co. KG`. The middle form is verified across PV3.0.1 (`ITK`
+  `DCB120604.t61`), PV5.1 ([Zenodo 4048286](https://zenodo.org/records/4048286)), PV6.0.1
+  ([Zenodo 4048253](https://zenodo.org/records/4048253)), PV7.0.0, PV360 1.1/3.3/3.4/3.5
+  (`MRS4Brain`, `MRIReco.jl`, `CheShImP`, Zenodo `16413108`), and the newest form in PV360
+  3.6–3.7 ([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData) and
+  Bruker's 360.3.6/3.7 standard datasets). Legacy PV2.1.1 files also omit both the
+  `$$ Write Options:` header and all `$$ @vis=` visibility lines (`$$ @vis=` appears by PV3.0.1).
   `##OWNER` is the writing account name, unquoted. Match on neither.
 
 Individual parameters are encoded as Labelled Data Records (LDR):
@@ -392,14 +437,20 @@ The `##$` prefix indicates a private (application-specific) parameter. Standard 
 > do not rely on `##TITLE` to detect the version — use `VisuCreatorVersion` /
 > `ACQ_sw_version` instead.
 
-> **Not every JCAMP file in a dataset is a 4.24 parameter list.** The `spnamN` shape-pulse files
-> are **JCAMP-DX 5.00 "Shape Data"** (XWIN-NMR `fileform` §15.7): a header of standard labels
-> (`##JCAMP-DX= 5.00`, `##DATA TYPE= Shape Data`, `##MINX`/`##MAXX`/`##MINY`/`##MAXY`), the
-> shape descriptors `##$SHAPE_EXMODE` / `_TOTROT` / `_BWFAC` / `_INTEGFAC` / `_REPHFAC` /
-> `_TYPE` / `_MODE`, then `##NPOINTS` and an `##XYPOINTS= (XY..XY)` record of one
-> comma-separated amplitude/phase pair per line (observed in the public PV6.0.1 study,
-> [Zenodo 4048253](https://zenodo.org/records/4048253), `12/spnam1`). A parser assuming the
-> `##$`-only parameter-list structure above fails on them.
+> **Not every JCAMP file in a dataset is a 4.24 parameter list.** Two other dialects appear
+> inside real studies:
+> - The `spnamN` shape-pulse files are **JCAMP-DX 5.00 "Shape Data"** (XWIN-NMR `fileform` §15.7):
+>   a header of standard labels (`##JCAMP-DX= 5.00`, `##DATA TYPE= Shape Data`,
+>   `##MINX`/`##MAXX`/`##MINY`/`##MAXY`), the shape descriptors `##$SHAPE_EXMODE` / `_TOTROT` /
+>   `_BWFAC` / `_INTEGFAC` / `_REPHFAC` / `_TYPE` / `_MODE`, then `##NPOINTS` and an
+>   `##XYPOINTS= (XY..XY)` record of one comma-separated amplitude/phase pair per line (observed in
+>   the public PV6.0.1 study, [Zenodo 4048253](https://zenodo.org/records/4048253), `12/spnam1`).
+> - TopSpin 4.x parameter files (`acqu`/`acqus`/`proc`/`procs`, including those under
+>   `pv2tsdata/<procno>/` or MRS studies processed in TopSpin) use **JCAMP-DX 5.0**
+>   (`##JCAMPDX= 5.0`, `Bruker_NMR_Data_Formats.pdf`, P/N H177795, Dec 2020) and write array
+>   bounds as **inclusive 0-based ranges** `(0..31)` rather than ParaVision's count syntax `( 32 )`.
+>
+> A parser assuming only ParaVision's 4.24 `##$` parameter-list layout will mis-read both.
 
 ### 2.2 Data Types
 
@@ -525,7 +576,9 @@ So `( 9, 3, 3 )` is nine 3×3 matrices with the last index varying fastest — C
 (This is the *parameter* convention; the binary `2dseq`/`fid` payloads are a separate matter.)
 
 **Omitted length indicators.** For fixed-length arrays the indicator may be absent and the values
-written directly after the parameter name. PV6 D01 notes this "is only supported for backward
+written directly after the parameter name — observed on disk in PV2.1.1 `imnd`-origin `d3proc`
+files (`##$PR_STA=25.6 25.6 25.6 0 ... 1` with no `( 16 )`, whereas PV2.1.1 PVM `method` scans and
+PV3.0.1+ write `##$PR_STA=( 16 )`). PV6 D01 notes this "is only supported for backward
 compatibility and should not be used anymore", but a parser reading older datasets still has to
 accept it.
 
@@ -596,8 +649,13 @@ ParaVision actually writes. Always match on the stored spelling:
 | `RECO_word_type` | `RECO_wordtype` | `reco` |
 | `GO_32_BIT_SGN_INT`, `GO_16_BIT_SGN_INT`, `GO_32_BIT_FLOAT` | `GO_32BIT_SGN_INT`, `GO_16BIT_SGN_INT`, `GO_32BIT_FLOAT` | `acqp` |
 | `methReco` | `methreco` | PROCNO filename |
+| `AdjProtocol` | `AdjProtocols` | Study subdirectory (PV360) |
 | `ACQ_ReceiversSelectPerChannel` | `ACQ_ReceiverSelectPerChan` | `acqp` (PV360) |
 | `Standard_KBlock_format` | `Standard_KBlock_Format` | `acqp` |
+| `SUBJECT_version_number` | `SUBJECT_version_nr` | `subject` (PV3.0.1–PV360 3.7) |
+| `USR_DEF_WDW` | `USER_DEF_WDW` | `reco` / `recotyp.h` |
+| `VisuMrsResonantsNuclei` | `VisuMrsResonantNuclei` | `visu_pars` (PV360 MRS, 41/41 files) |
+| `IMAGINERY_IMAGE` | `IMAGINARY_IMAGE` | `visu_pars` (PV360 3.5–3.7 manual typo) |
 
 ParaVision 360 additionally writes `ACQ_GradientMatrix` (and `ACQ_GradientMatrixSize`) alongside
 the classic `ACQ_grad_matrix` / `ACQ_grad_matrix_size`; both carry the same values, and the PV360
@@ -739,13 +797,17 @@ GO_block_size = Standard_KBlock_Format:  blocksize_words = ceil(ACQ_size[0] * Nc
 GO_block_size = continuous:              blocksize_words = ACQ_size[0] * Nchan
 ```
 
-and `Nchan` is the number of active receiver channels — the count of `Yes` entries in
-`ACQ_ReceiverSelect` (on PV6+, `ACQ_ReceiverSelectPerChan[chanNum-1]` for the job in question;
-`PVM_EncNReceivers` is the corresponding PVM *method* parameter, not an ACQP one). Note that `NI`
-(number of
-objects) and the receiver-channel count are easily overlooked factors; `ACQ_total_completed` in
-`acqp` records the total number of scans written (`NI * NR * product(ACQ_size[1..])` for standard
-sequences).
+and `Nchan` is the number of active receiver channels — take `PVM_EncNReceivers` or, on PV6+,
+count `Yes` entries in `ACQ_ReceiverSelectPerChan[chanNum-1]` for the job's RF channel (do **not**
+count `Yes` entries in the flat `ACQ_ReceiverSelect` on multi-RF-channel hardware, where it unions
+all configured RF channels; see [Section 3.3](#33-rawdatajobn---job-based-raw-data-pv6)). Note
+that `NI` (number of objects) and the receiver-channel count are easily overlooked factors;
+`ACQ_total_completed` in `acqp` records the total number of scans written
+(`NI * NR * product(ACQ_size[1..])` for standard sequences). Verified across 1,538 real PV5.1–PV7
+`fid` files: 1,535 match this formula exactly (1,502 with per-channel K-block padding, 33 with
+combined-channel K-block padding); the only 3 exceptions are a 3D radial UTE scan whose
+`ACQ_size[1..]` is non-Cartesian and two PV5.1 MRSI scans storing a single-FID water reference in
+`fid` alongside a full TopSpin `ser` file.
 
 > **Encoded matrix vs `ACQ_size`.** The `product(ACQ_size[1..])` factor above is the nominal case.
 > For reduced/partial-Fourier or segmented acquisitions the number of stored higher-dimension
@@ -766,15 +828,37 @@ A `ser` file contains `TD(F1)` individual 1D fids (one per indirect-dimension in
 experiment repetition). Each 1D fid is `TD(F2)` points, and **each 1D fid starts at a
 1024-byte block boundary**, zero-padded if its size is not a multiple of 1024 bytes. The
 XWIN-NMR-era `fileform` §15.2 describes each stored point as a signed 32-bit integer and takes the
-byte order from `BYTORDA` in `acqus` (the text is identical in the available
-PV5, PV6 and PV7 copies), making one block 256 points in that layout. That is the historical case
-described by that manual, not a universal constraint on every later TopSpin file: later `acqus`
-files carry `DTYPA`, whose `Int`, `Float`
-and `Double` values select 32-bit integer, 32-bit float and 64-bit float storage respectively (see
-[Section 5.3](#53-data-encoding)). For a ParaVision export intended for TopSpin processing, the
-ParaVision manuals separately state that only `GO_32_BIT_SGN_INT` is supported, so such an export
-uses the historical 32-bit integer form. A reader of an independently produced TopSpin `fid` or
-`ser` must instead obey its accompanying `DTYPA` and `BYTORDA`.
+byte order from `BYTORDA` in `acqus` (the text is identical in the available PV5, PV6 and PV7
+copies), making one block 256 points in that layout. In TopSpin 4 (`Bruker_NMR_Data_Formats.pdf`,
+P/N H177795, Dec 2020), `acqus` carries `DTYPA` (`0` = 32-bit signed int, `1` = 32-bit float,
+`2` = 64-bit IEEE double) together with `BYTORDA` (`0` = little-endian, `1` = big-endian) and,
+for integer data, the raw scaling exponent `NC` (`unscaled = stored * 2**NC`).
+
+**ParaVision-to-TopSpin export differs by version:**
+- **PV5.1–PV7 and PV360 1.x–2.x:** ParaVision manuals state that only `GO_32_BIT_SGN_INT` is
+  supported for TopSpin processing, so exported `fid`/`ser` files use 32-bit signed integers
+  (`DTYPA=0`).
+- **PV360 3.0+ (`Export To TopSpin` / `Load In TopSpin`):** Creates `<EXPNO>/pv2tsdata/<procno>/`
+  containing `acqu`, `acqus`, `proc`, `procs` (with a properly populated `SW_h`) and converts
+  `pdata/<procno>/fid_proc.64` into a **64-bit double** (`DTYPA=2`) `fid` or `ser`, zero-filled
+  so each scan is a multiple of 1 kB (PV360 3.6/3.7 Manual §2.12.33.4, p. 653; Distribution Note
+  p. 55). Verified on disk in `MRS4Brain` PV360 3.5 MRSI (`pv2tsdata/2/acqus` has `DTYPA=2`,
+  `BYTORDA=0`), whereas custom user methods (e.g. `User:dSPECIAL`) may still write `DTYPA=0`.
+  Note that ParaVision's `acqp` and `method` files (TR, TE, voxel localization) are **not**
+  copied into `pv2tsdata/<procno>/`, and legacy tools (such as older LCModel `bin2raw`) that
+  ignore `DTYPA=2` mis-read the 64-bit float payload as 32-bit integers (PCI-Community topics
+  404, 1459, 1477).
+
+Always obey the accompanying `DTYPA` and `BYTORDA` in `acqus` rather than assuming 32-bit integer.
+
+**TopSpin processed spectral data (`1r`/`1i`, `2rr`/`2ii`, `3rrr`).** When a spectroscopy dataset
+is additionally processed in TopSpin (for example inside `pv2tsdata/<procno>/pdata/1/`), TopSpin
+writes headerless binary spectra whose word type and byte order come from **`DTYPP`**
+(`0` = 32-bit int, `2` = 64-bit double) and **`BYTORDP`** in `procs`, scaled by **`NC_proc`**
+(`unscaled = stored * 2**NC_proc`; see [Section 8](#8-d3d3proc-parameters-legacy-image-display)):
+1D real/imaginary files `1r`/`1i`; 2D quadrature files `2rr`/`2ii`/`2ri`/`2ir` stored as tiled
+submatrices of size `XDIM(F1) × XDIM(F2)` (not row-major full matrices unless `XDIM == SI`); and
+3D subcubes `3rrr` tiled by `XDIM` (`Bruker_NMR_Data_Formats.pdf`).
 
 ### 3.3 rawdata.job[N] - Job-Based Raw Data (PV6+)
 
@@ -854,13 +938,18 @@ Worked instances, both from real public data (the 8-field tuple from the PV7 stu
 > file from `ACQ_ScanPipeJobSettings[n].nStoredScans`**; use `ACQ_jobs[n].nStoredScans` to decide
 > how much of it is reconstructable.
 
-The number of **parallel receivers** stored for job *n* is keyed on that job's channel: look up
-`c = ACQ_jobs[n].chanNum`, then count the `Yes` entries in the per-channel receiver array at index
-`c-1`. The manual spells that array `ACQ_ReceiversSelectPerChannel`; the parameter actually written
+The number of **parallel receivers** stored for job *n* is keyed on that job's RF channel: look up
+`c = ACQ_jobs[n].chanNum`, then count the `Yes` entries in row `c-1` of the per-channel receiver
+array. The manual spells that array `ACQ_ReceiversSelectPerChannel`; the parameter actually written
 to `acqp` is **`ACQ_ReceiverSelectPerChan`**, a 2-D `( nChannels, nReceivers )` array (see
-[the spelling table](#manual-vs-on-disk-parameter-spellings)). The flat `ACQ_ReceiverSelect` gives
-the same count for the common single-channel case. Within the file, each scan is stored
-real/imaginary-interleaved, channel-blocked:
+[the spelling table](#manual-vs-on-disk-parameter-spellings)). **Do not substitute the flat
+`ACQ_ReceiverSelect`**, even for single-channel 1H scans: on multi-RF-channel systems (e.g.
+dual-tuned or X-nucleus setups) `ACQ_ReceiverSelect` is the logical union across all configured RF
+channels and overcounts active receivers for `job0` — observed in 6/88 PV360 `rawdata.job0` files,
+including Bruker's own PV360 3.6 standard `MGE` dataset and `CheShImP` PV360 3.4 scans, where
+`ACQ_ReceiverSelect` carries two `Yes` entries while `ACQ_ReceiverSelectPerChan[0]` and
+`PVM_EncNReceivers` both yield `1` (matching 88/88 on-disk `rawdata.job0` byte sizes exactly).
+Within the file, each scan is stored real/imaginary-interleaved, channel-blocked:
 `Re(scan,ch0) Im(scan,ch0) … | Re(scan,ch1) Im(scan,ch1) … | …`. The resulting file size is
 given in [Section 14.4](#144-job-based-raw-data-files).
 
@@ -970,9 +1059,12 @@ The slope and offset arrays have exactly `VisuCoreFrameCount` elements and are i
 frame order. Apply the matching pair to every pixel/data point in that frame, including when the
 stored word type is `_32BIT_FLOAT`. `VisuCoreDataMin` and `VisuCoreDataMax` are likewise
 frame-count arrays in the **stored** value domain: transform them with the same slope and offset
-before using them as scaled extrema. `VisuCoreDataUnits` names the scaled quantity when present;
-an absent or empty unit means that no intensity unit is specified, not that scaling should be
-skipped.
+before using them as scaled extrema. `VisuCoreDataUnits` names the scaled quantity when present
+(e.g. `<Hz>` for `ADJ_B0map` / `Fieldmap`); an absent or empty unit means that no intensity unit
+is specified, not that scaling should be skipped. Note that when PV360 exports a `_32BIT_SGN_INT`
+`2dseq` to DICOM, the exported DICOM may be down-converted to 16-bit integer with a different
+`RescaleSlope`/`RescaleIntercept` pair — never apply `VisuCoreDataSlope`/`VisuCoreDataOffs` to
+exported DICOM pixel arrays or vice versa (PCI-Community topic 1479).
 
 The RECO equivalent is the **inverse**, not the same expression. `RECO_map_slope` describes the
 reconstruction's forward mapping *internal value → pixel* (`y = (x - b) · s`, see
@@ -997,16 +1089,20 @@ Specific PVM **acquisition methods** additionally write companion binary files a
 `fid`/`rawdata` stream. These are not part of the core spec and are produced only by certain
 sequences.
 
-> **Most of these files are undocumented by Bruker — but not all.** `rawdata.Navigator` and
-> `rawdata.DriftCompensation` *are* listed in the ParaVision 360 EXPNO file table, `fid.raw` /
-> `fid.ref` / `fid.orig` are described in the PV5.1 application manuals, and `fid.spiral`'s
-> content and acquisition order are documented in the PV5.1 Method Descriptions manual (A06,
-> SPIRAL §6.25.4 and DtiSpiral §6.28.3). Everything else here —
-> `traj`, `trajDC`, `b0`, `fid.navFid`, `trace.*`, `*.flt` — appears in no ParaVision manual.
-> The toolbox headers (`PvmTypes/TrajectoryTypes.h`, `SpiralTypes.h`, `epiTypes.h`) name the
-> governing *method parameters* and their mode enums but define no file layouts, so those entries
-> are reconstructed from method parameters plus inspection of real datasets and should be read as
-> observation rather than specification — unlike the rest of this document.
+> **Documented vs undocumented companion files.** Several companion files *are* officially
+> documented by Bruker: `rawdata.Navigator` and `rawdata.DriftCompensation` appear in the
+> ParaVision 360 EXPNO file table; PV360 spectroscopy files (`rawdata.job0`, `rawdata.Navigator`,
+> `pdata/<procno>/fid_proc.64`, `pdata/<procno>/fid_refscan.64`, and `pv2tsdata/<procno>/`) are
+> formally specified in PV360 3.6/3.7 Manual §2.12.33.4 (pp. 652–653) and the PV360 3.0
+> Distribution Note (p. 55); `fid.raw` / `fid.ref` / `fid.orig` are described in the PV5.1
+> application manuals; and `fid.spiral`'s content and acquisition order are documented in the
+> PV5.1 Method Descriptions manual (A06, SPIRAL §6.25.4 and DtiSpiral §6.28.3). Everything else
+> here — `traj`, `trajDC`, `b0`, `fid.navFid`, `trace.*`, `*.flt`, and `luta` — appears in no
+> ParaVision manual. The toolbox headers (`PvmTypes/TrajectoryTypes.h`, `SpiralTypes.h`,
+> `epiTypes.h`) name the governing *method parameters* and their mode enums but define no file
+> layouts, so those entries are reconstructed from method parameters plus inspection of real
+> datasets and should be read as observation rather than specification — unlike the rest of this
+> document.
 
 | File | Produced by | Description |
 |------|-------------|-------------|
@@ -1021,8 +1117,10 @@ sequences.
 | `fid.orig` | Spectroscopy post-processing | Written when **Eddy Current Compensation and/or Retro Frequency Lock** is active: the original, uncorrected FID before post-processing. File size = scan size. |
 | `trace.singleData`, `trace.dualData`, `trace.infoData`, `trace.resultData` | Spectroscopy / method-debug (e.g. PRESS) | Acquisition **trace** data (the ParaVision trace/debug facility). The `trace.*Data` files are `32-bit float` binary; `trace.infoData` is a text descriptor that names the binary trace files and their data type. Observed in the public PV5.1 study ([Zenodo 4048286](https://zenodo.org/records/4048286), PRESS expno 27). |
 | `*.flt` | IntraGate self-gating application/AU (not the acquisition method) | Raw binary **float arrays**, not filters. In the EXPNO: per-repetition coefficient arrays `Magnetization.flt`, `Phase.flt`, `MagSlope.flt`, `PhaseSlope.flt` with matching `*SequencePattern.flt` descriptors and a `respReference.flt`. In the PROCNO: `heartAssignment.flt` / `respAssignment.flt` and the `heartSignalCombined.flt` / `respSignalCombined.flt` / `*Demerged.flt` cardiac and respiratory self-gating signals. The application also writes a text `IntraGate.info` into the PROCNO — Tcl-style `set par::<name> "<value>"` lines recording the detected respiration/heart rates and gating window. All observed in the public PV5.1 study ([Zenodo 4048286](https://zenodo.org/records/4048286), expno 35). |
-| `fid.refscan` | Methods acquiring a reference scan | The accumulated reference signal, also mirrored into `PVM_RefScan`. PV5.1 spectroscopy additionally writes `fid.raw` (each individual scan, size = scan size × `NA`) and `fid.ref` (each navigator scan). |
-| `fid_proc.64`, `fid_refscan.64` | PV360 spectroscopy (e.g. PRESS) — in the **PROCNO**, not the EXPNO | Processed and reference FIDs as **64-bit doubles**, real/imaginary interleaved. The public PV360 3.6 `PRESS_1H` scan ([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData)) has `PVM_SpecMatrix = 2048` and a 32,768-byte `fid_proc.64` = 8 × 2 × 2048, i.e. one complex float64 pair per spectral point. |
+| `fid.refscan` | Pre-PV360 3.0 spectroscopy reference scan (EXPNO) | The 32-bit integer accumulated reference signal (also mirrored into `PVM_RefScan`); replaced in PV360 3.0+ by `pdata/<procno>/fid_refscan.64` (Distribution Note p. 55). PV5.1 spectroscopy additionally writes `fid.raw` (each individual scan, size = scan size × `NA`) and `fid.ref` (each navigator scan). |
+| `rawdata.job0` (MRS) & `rawdata.Navigator` (MRS) | PV360 spectroscopy (EXPNO) — **documented** (§2.12.33.4) | `rawdata.job0` stores uncombined, unaccumulated `(real, imag)` pairs (`storeDataMode=STORE_raw`) in order `nPoints × nRx × nSlices × nAv × nPh1 × nPh2 × nRep` (note: uncompensated digital-filter group delay remains in `rawdata.job0`; see [Section 5.3](#53-data-encoding)). `rawdata.Navigator` stores navigator FIDs in order `nNavPoints × nRx × nAv × nNavRep`. |
+| `fid_proc.64`, `fid_refscan.64` | PV360 3.0+ spectroscopy (PRESS, STEAM, SLASER, SPECIAL, CSI, EPSI) — in the **PROCNO**, **documented** (§2.12.33.4) | **64-bit IEEE double** complex `(real, imag)` interleaved FIDs, **no** 1 kB zero-filling (replaces pre-3.0 EXPNO `fid` / `fid.refscan`). `fid_proc.64` holds phase-corrected complex channel sum divided by `nRx`, averages divided by `nAv`, eddy-current and retro-frequency-lock corrections applied, and spatial FT applied for CSI/EPSI; layout `nPoints × nSlices × nPh1 × nPh2 × nRep`. `fid_refscan.64` holds the channel-combined 64-bit double reference scan. Verified in PV360 3.3–3.7: e.g. PV360 3.6 `PRESS_1H` (`PVM_SpecMatrix = 2048`) has a 32,768-byte `fid_proc.64` = `8 × 2 × 2048`. |
+| `pv2tsdata/<procno>/` | PV360 3.0+ "Export/Load In TopSpin" (EXPNO subdirectory) — **documented** (§2.12.33.4) | Self-contained TopSpin copy generated from `fid_proc.64`: writes `acqu`/`acqus`/`proc`/`procs` and converts `fid_proc.64` into 64-bit double (`DTYPA=2`) `fid` or `ser` zero-filled to 1 kB multiples per scan. In PV360 3.7, single-voxel CSI export writes individual voxels under `pv2tsdata/<procno>/voxel/<linear_index>/`. |
 
 > **Dataset typing convention:** the binary filename stem identifies the dataset type
 > (`fid`, `2dseq`, `rawdata`, `ser`, `traj`), and any dot-suffix identifies a subtype
@@ -1066,17 +1164,22 @@ ParaVision 360 renames much of this group — see [Section 9](#9-subject-file) f
 #### `acqp`
 Acquisition parameters controlling the scanner. See [Section 5](#5-acqp-parameters-acquisition).
 
-#### `method`
+#### `method` (and legacy `imnd`)
 
 The `method` file holds the user-level **PVM** (ParaVision Method) parameters from which the
 base-level `acqp` and `reco` parameters are derived (PV5.1 Method Programming manual D08
 §8.3–8.4). `##$Method` names the sequence — bare on PV5.1 (`##$Method=MGE`), namespaced on
-PV6+/PV360 (`##$Method=<Bruker:FLASH>`). The sequence-specific parameters vary by method, but
-the PVM common groups below appear in essentially every imaging method file, in every version
-(counts below are from 144 method files across the public PV5.1/PV6.0.1/PV7/PV360 datasets).
-The family definitions are in the PV5.1 Applications manual (A06 §6.3, "Common Parameter
-Classes"), the PV6 User Manual (§1.9.1.6) and the PV360 manual (§2.11.1.6) — near-identical text
-across versions.
+PV6+/PV360 (`##$Method=<Bruker:FLASH>`). On **legacy ParaVision 2.x–3.x** systems, older
+pre-PVM sequences write an **`imnd`** file (`IMND_*` parameters: `IMND_method`, `IMND_matrix`,
+`IMND_fov` [cm], `IMND_slice_thick` [mm], `IMND_rep_time` [s], `IMND_echo_time` [ms],
+`IMND_slicepack_*`, `IMND_scout_orient_matrix`) instead of `method`; both `imnd` and early PVM
+`method` can coexist across different EXPNOs of the same PV2.1/PV3 study (observed in `pvconv`
+PV2.1.1 and `ITK` PV3.0.1; see [Section 13.3](#133-legacy-paravision-pv2x-pv3x-pv4x)). The
+sequence-specific parameters vary by method, but the PVM common groups below appear in
+essentially every imaging method file, in every version (counts below are from 144 method files
+across the public PV5.1/PV6.0.1/PV7/PV360 datasets). The family definitions are in the PV5.1
+Applications manual (A06 §6.3, "Common Parameter Classes"), the PV6 User Manual (§1.9.1.6) and
+the PV360 manual (§2.11.1.6) — near-identical text across versions.
 
 **Encoding (`PVM_Enc*`)** — the acquired-k-space description (PV5.1 A06 §6.3.5; PV6 User Manual
 §1.9.1.6.1; PV360 §2.11.1.6.1; programming side PV5.1 D08 §8.4.5.1). PV5.1 spells the per-axis
@@ -1158,7 +1261,7 @@ meanings exist only in the PV5.1 header `digitizerClassDefs.h` comments):
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `PVM_EffSWh` | double | Effective readout bandwidth (Hz); equals `acqp` `SW_h`; receiver dwell time = `1/PVM_EffSWh` |
+| `PVM_EffSWh` | double | Effective readout bandwidth (Hz); equals `acqp` `SW_h` on PV5.1–PV7 and PV360 1.1–3.3, **but native PV360 3.4–3.7 writes `SW_h = 0` in `acqp`** (use `ACQ_jobs[j].swh`, `PVM_EffSWh`, or `PVM_SpecSWH` instead); receiver dwell time = `1/PVM_EffSWh` |
 | `PVM_DigDw` / `PVM_DigSw` | double | ADC dwell time (ms) / sampling bandwidth (Hz) — control `SW_h` |
 | `PVM_DigNp` | int | Points per scan — controls `ACQ_size[0]` |
 | `PVM_DigShift` | int | Digital-filter group delay in **points** (the leading samples of each stored scan) |
@@ -1285,7 +1388,25 @@ CSI method files spanning PV5.1, PV6.0.1, PV7 and PV360 3.6/3.7, with no mismatc
 `PVM_EncSpectroscopy=Yes` occurs in the sampled single-voxel methods, but the sampled CSI methods
 write `No` because they use imaging-style spatial encoding. Detect spectroscopy from a
 `Spectroscopic` entry in `ACQ_dim_desc` or a `spectroscopic` entry in `VisuCoreDimDesc`, not from
-`PVM_EncSpectroscopy` alone.
+`PVM_EncSpectroscopy` alone. Note also that starting in **PV360 3.7** (Distribution Note p. 13),
+the Spectroscopy Card adapted its Fourier-transform normalization to match TopSpin (no division by
+the number of spectral points `N`), increasing displayed spectral amplitudes by a factor of `N`
+compared to earlier ParaVision versions.
+
+**Spectroscopy voxel localization (`PVM_Vox*`).** Single-voxel spectroscopy methods (PRESS, STEAM,
+ISIS, SLASER, SPECIAL/dSPECIAL) record the localized volume geometry in the `PVM_Vox*` group
+(verified across 59 MRS method files spanning PV5.1 through PV360 3.7):
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `PVM_VoxArrSize` | double[N][3] | Voxel dimensions in mm `(x, y, z)` along the three localization axes |
+| `PVM_VoxArrPosition` | double[N][3] | Voxel center position in mm (ParaVision subject coordinates) |
+| `PVM_VoxArrPositionRPS` | double[N][3] | Voxel center offset in mm in the rotated logical `(read, phase, slice)` frame |
+| `PVM_VoxArrGradOrient` | double[N][3][3] | Voxel orientation direction-cosine matrix (3×3 per voxel) |
+| `PVM_VoxArrCSDisplacement` | double[N][3] | Chemical-shift displacement per axis |
+| `PVM_VoxExcOrder` | enum / int[] | Excitation order of the three slice-selective localization pulses — user-configurable from **PV360 3.6** onward (Distribution Note p. 20) |
+| `PVM_VoxelGeoCub`, `PVM_VoxelGeoObj` | struct | Geometry-editor cuboid/object descriptors (PV6+/PV360) |
+| `PVM_VoxMinDistance` | double | Minimum allowed distance between localization elements |
 
 **Nuclei and frequency** (PV5.1 A06 §6.3.6). Present in every sampled method file:
 `PVM_Nucleus1` (string, e.g. `<1H>`) with `PVM_Nucleus[1-8]Enum` channel selectors, and
@@ -1477,13 +1598,49 @@ though `scanSize` and `ACQ_size[0]` do **not** coincide in general (see
 
 > **`AQ_mod` vs `DTYPA`.** `AQ_mod` selects the quadrature/digitization mode (above). `DTYPA`
 > (enum `DTYPA_TYP`: `Int`=0 → 32-bit integer, `Float`=1 → 32-bit float, `Double`=2 → 64-bit
-> float) is the legacy TopSpin descriptor of the raw word type stored in `fid`/`ser`. On modern
+> float) is the TopSpin descriptor of the raw word type stored in `fid`/`ser`. On PV5.1–PV7
 > ParaVision the authoritative raw word type is `GO_raw_data_format` (see
-> [Section 3.1](#31-fid---raw-acquisition-data-single-experiment)); `DTYPA` is retained for
-> TopSpin compatibility. The fixed signed-32-bit layout in the older XWIN-NMR `fileform` text is
-> the historical case; for later TopSpin data, use the stored `DTYPA` rather than assuming that
-> case. ParaVision-to-TopSpin export remains 32-bit integer because the ParaVision manuals allow
-> only `GO_32_BIT_SGN_INT` for TopSpin processing.
+> [Section 3.1](#31-fid---raw-acquisition-data-single-experiment)); `DTYPA` is written in TopSpin
+> `acqu`/`acqus`. Pre-PV360 3.0 ParaVision-to-TopSpin exports use 32-bit integers (`DTYPA=0`),
+> whereas PV360 3.0+ `Export To TopSpin` (`pv2tsdata/<procno>/`) writes 64-bit doubles (`DTYPA=2`;
+> see [Section 3.2](#32-ser---serial-raw-data-multiple-fids)). Always obey the stored `DTYPA`.
+
+**PV360 Digital Filtering (`ACQ_RxFilterSettings`, `ACQ_RxFilterInfo`, `ACQ_FilterDefaultOptions`).**
+On AVANCE NEO / ParaVision 360 (PV360 3.6/3.7 Manual §4.11.1.6, pp. 1112–1115), signal is sampled
+at 240 MHz and decimated through an FPGA hardware FIR filter (`hwDecim`) plus an EPU software FIR
+filter (`swDecim`), giving `swh = 2.4e8 Hz / hwDecim / swDecim`. These replace the PV5–PV7
+`ACQ_scan_shift` / `PVM_Dig*` parameters:
+
+- **`ACQ_FilterDefaultOptions[]`** — per-job derivation switches: `compensateGrpDelay` (compensate
+  filter group delay by acquiring `hwScanShift` extra samples and zero-padding `swScanShift`
+  samples) and `forceShortFilter` (optimize for short group delay, e.g. ZTE).
+- **`ACQ_RxFilterSettings[]`** — per-job filter configuration struct: `hwFilterType`,
+  `swFilterType`, `hwDecim`, `swDecim`, `hwScanShift`, `swScanShift`, `swDataExtension`
+  (`SwDataExt_Zero` default, `SwDataExt_Cyclic`, `SwDataExt_Symmetric`), `backPrediction`
+  (unsupported, `0`).
+- **`ACQ_RxFilterInfo[]`** — per-job derived filter properties struct:
+  - `groupDelay` — **remaining uncompensated effective group delay** in filtered samples (may be
+    fractional)
+  - `compensatedGrpDelay` — group delay already removed in filtered samples (may be fractional)
+  - `waitTime` — post-scan receiver wait time (µs)
+  - `dynamicRange` — effective SNR dynamic range in bits (fractional, e.g. ~16.6–19.6 bits)
+  - `dataRange` — full-scale bit width of digitizer output (`31.0`, interval `[-2^31, +2^31 - 1]`)
+
+> **Critical MRS pitfall — uncompensated group delay in `rawdata.job0` and `GRPDLY = -1` / `SW_h = 0` in PV360 `acqp`.**
+> Standard imaging and ZTE set `compensateGrpDelay = True`, yielding
+> `ACQ_RxFilterInfo[].groupDelay = 0`. In contrast, **PV360 spectroscopy sets
+> `compensateGrpDelay = False`**, leaving a substantial fractional **`groupDelay`** (typically
+> `76.0833` or `76.125` samples) at the start of every FID in `rawdata.job0` (manual table
+> p. 1115). **Do not read `GRPDLY` on PV360:** 100% of sampled PV360 `acqp` files (`123/123`
+> across PV360 1.1–3.7) write the sentinel **`##$GRPDLY=-1`** (whereas PV5.1–PV7 write the true
+> positive value and PV2–3 omit `GRPDLY`). Readers reconstructing raw spectroscopy from
+> `rawdata.job0` must read **`ACQ_RxFilterInfo[j].groupDelay`** and remove the group delay;
+> `pdata/<procno>/fid_proc.64` has already been processed by ParaVision's reconstruction
+> pipeline. Likewise, **do not read `SW_h` from `acqp` on PV360 3.4+**: 100% of native Bruker
+> PV360 3.4–3.7 scans (`108/108`) write **`##$SW_h=0`** (only custom methods such as
+> `User:bruker_pulseq` still populate it); read bandwidth from `ACQ_jobs[j].swh`, `PVM_EffSWh`,
+> or `PVM_SpecSWH` instead (confirmed via PCI-Community topics 404 and 1459 and verified across
+> the corpus).
 
 ### 5.4 Geometry and Orientation
 
@@ -1558,11 +1715,13 @@ descriptive label of the resulting geometry.
 > written in the **magnet frame** — and PV360 writes the same values into `ACQ_grad_matrix` (57/57
 > scans), so one code path reads both, but the map to `VisuCoreOrientation` is fixed for
 > PV5.1/6/7 and position-dependent for PV360. Measured against the reconstruction, that is exactly
-> what the files do: on PV5.1/6/7 `Head_Supine` and `Head_Prone` (1,341 and 221 acquisitions)
-> share one map; on PV360 `Head_Prone` (78 scans) and the one `Head_Supine` acquisition give the two
-> maps the manual predicts — [Section 12](#12-coordinate-systems). `Head_Left`/`Head_Right` and
-> `Foot_*` do not occur in the corpus and are untested. In every version the Visu frame is the
-> frame of the *declared* position; Section 12 says what that means for a reader.
+> what the files do: on PV5.1/6/7 `Head_Supine` and `Head_Prone` share one map; on PV360
+> `Head_Prone`, `Head_Supine` (4 imaging scans across PV360 3.4–3.5), and **`Foot_Prone`** (PV360
+> 1.1 2D RARE and 3D CSI in `MRS4Brain`, exact to 0.0000 mm) all match the manual's predicted maps
+> — [Section 12](#12-coordinate-systems). `Head_Left`/`Head_Right`, `Foot_Supine`, and
+> `Foot_Left`/`Foot_Right` do not yet occur in the corpus and remain untested. In every version
+> the Visu frame is the frame of the *declared* position; Section 12 says what that means for a
+> reader.
 
 **Slice separation mode (`ACQ_slice_sepn_mode`, enum `SL_SEPN_MODE`):**
 
@@ -1636,7 +1795,7 @@ a reader uses for metadata rather than for decoding bytes (PV5.1 D13 §13.4.5.4;
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `ACQ_sw_version` | string | ParaVision version, set automatically (e.g. `<PV 6.0.1>`, `<PV-360.3.6>`) — the version detector used throughout this document |
+| `ACQ_sw_version` | string | ParaVision version, set automatically (e.g. `<PV 2.1.1>`, `<PV 6.0.1>`, `<PV-360.3.6>`) — the primary version detector used throughout this document. **May be absent in unacquired, template, or aborted EXPNOs** (observed absent in 65/1,851 EXPNOs across PV5.1/PV6.0.1 studies) |
 | `ACQ_scan_name` | string | Scan name shown in the UI |
 | `ACQ_method` | string | Method name (the `acqp`-side mirror of `##$Method`) |
 | `ACQ_protocol_name` | string | Protocol the scan was created from |
@@ -1655,14 +1814,19 @@ a reader uses for metadata rather than for decoding bytes (PV5.1 D13 §13.4.5.4;
 | `ACQ_echo_descr`, `ACQ_movie_descr` | string[] | Per-echo / per-movie-frame display descriptions |
 | `ACQ_completed` | YesNo | Whether the acquisition ran to completion |
 | `ACQ_scans_completed`, `ACQ_nr_completed` | int | Scans / repetitions completed — with `ACQ_completed` these let a reader detect aborted scans, complementing `nStoredScans` ([Section 3.3](#33-rawdatajobn---job-based-raw-data-pv6)). Stored by the sampled PV5.1/PV6/PV7 files; although still documented by PV360, absent from all 63 sampled PV360 scans |
-| `GRPDLY` | double | Group delay of the digital filter, in (possibly fractional) points |
+| `GRPDLY` | double | Group delay of the digital filter, in (possibly fractional) points — positive on PV5.1–PV7, absent in PV2–3, and **always sentinel `-1` on PV360** (`123/123` sampled PV360 1.1–3.7 `acqp` files; read `ACQ_RxFilterInfo[j].groupDelay` on PV360, see [Section 5.3](#53-data-encoding)) |
+| `SW_h` | double | Acquisition sweep width in Hz — positive on PV2.1–PV7 and PV360 1.1–3.3, **written as `0` by 100% of native Bruker PV360 3.4–3.7 scans** (`108/108`; read `ACQ_jobs[j].swh`, `PVM_EffSWh`, or `PVM_SpecSWH` on PV360 3.4+) |
+| `ACQ_InfoScanTags` | int[MaxJobNum][MaxScanTagNum][MaxNTotalScans] | **[PV360 3.0+]** Optional integer scan tags (tags 0–3, `0` = no tag) recorded per job and scan when enabled via the bitmask `ACQ_ScanPipeJobSettings[].storeScanTags` (PV360 3.6/3.7 Manual §4.11.2.6) |
+| `ACQ_InfoTimestamps` | double[] | **[PV360]** Per-scan acquisition timestamps (80 MHz resolution at `ADC_END`, seconds relative to `ACQ_abs_time`) appended when `ACQ_ScanPipeJobSettings[].logTimeStamp` enables `LOG_relation` (§4.11.1.5; `LOG_file` writes `TimeStamps.txt` in the EXPNO instead) |
 
 The version notes above deliberately distinguish a parameter's declaration from its presence in a
 stored file. In particular, PV360 §4.13.4.2.1 documents `ACQ_protocol_location`,
 `ACQ_series_time` and `ACQ_system_order_number`, but this does not mean that PV360 introduced all
-three or that it writes them all. The corpus check covers 32 PV5.1, 44 PV6.0.1, 39 PV7 and 63
-PV360 3.6/3.7 `acqp` files. `ACQ_comment` is already documented in the PV5.1/PV6 parameter
-references (D13 §13.4.5.4 / D02 §2.4.5.4).
+three or that it writes them all. Conversely, `ACQ_ReceiverSelect`, `ACQ_experiment_mode`,
+`ACQ_scan_size`, and `ACQ_slice_sepn_mode` were dropped from the PV360 3.6/3.7 manual text
+(compared with PV360 1.0) yet are still written in 100% of sampled PV360 1.1–3.7 `acqp` files
+(88/88 unpacked EXPNOs). `ACQ_comment` is already documented in the PV5.1/PV6 parameter references
+(D13 §13.4.5.4 / D02 §2.4.5.4).
 
 ### 5.8 ATS Parameters (PV360)
 
@@ -1852,7 +2016,7 @@ Window function types (enum `RECO_WDW_TYPE`, in header order):
 | 8 | `TRAFICANTE` | Traficante window |
 | 9 | `TRAFICANTE_SQUARED` | Squared Traficante window |
 | 10 | `SQUARE` | Square pulse (uses `RECO_tm1`, `RECO_tm2`) |
-| 11 | `USER_DEF_WDW` | User-defined (uses `RECO_usr_wdw`) |
+| 11 | `USER_DEF_WDW` | User-defined (uses `RECO_usr_wdw`; PV360 manual §4.13.5.7.1 prints `USR_DEF_WDW`, while `recotyp.h` defines `USER_DEF_WDW`) |
 
 ### 6.7 Fourier Transform Mode
 
@@ -2090,6 +2254,7 @@ These are filled by the reconstruction and describe the output:
 | `RECO_fov` | double[] | Output field of view in cm |
 | `RECO_time` | char[24] (PV5.1) / pvtime_t (PV6+) | Optional human-readable date and time when reconstruction started; PV6+ commonly uses the ISO string form of `pvtime_t` |
 | `RECO_abs_time` | int (PV5.1) / pvtime_t (PV6+) | Optional reconstruction start time. PV5.1 stores bare Unix seconds; PV6+ stores the `(seconds, milliseconds, tzMinutes)` struct form of `pvtime_t` |
+| `RECO_base_image_uid` | string | System-defined worldwide unique identifier of the reconstructed dataset (max 64 chars; PV360 §4.13.4.3.1, observed on disk from PV2.1.1 through PV360 3.7) |
 
 For `COMPLEX_IMAGE`, these output arrays are **not duplicated for the appended imaginary block**.
 The manuals specify that scaling, minima and maxima reflect the real images; the imaginary images
@@ -2124,7 +2289,9 @@ The Visu parameter group contains the following subgroups:
 - **VisuSeries** - Series information
 - **VisuEquipment** - Equipment information
 - **VisuAcquisition** - Acquisition information
-- **VisuCoilTransmit/VisuCoilReceive** - Coil information
+- **VisuCoilTransmit/VisuCoilReceive** - MR coil information
+- **VisuMrs** - MR spectroscopy parameters (PV360)
+- **VisuCt / VisuPt** - CT and PET modality acquisition/reconstruction parameters (PV360)
 
 ### 7.1 Dataset Administration (VisuInstance)
 
@@ -2136,9 +2303,9 @@ The Visu parameter group contains the following subgroups:
 | `VisuCreatorVersion` | string | Creator version(s) |
 | `VisuCreationDate` | string | Creation date/time |
 | `VisuInstanceType` | enum | `STANDARD_INSTANCE` (full geometry) or `MINIMAL_INSTANCE` (basic info only). **Absent ⇒ `STANDARD_INSTANCE`** — "If the parameter is missing the dataset is a standard instance dataset" (PV6 D02 §2.4.11.1; PV360 §4.13.3.1) |
-| `VisuInstanceModality` | string | **[PV360]** DICOM Modality term for the images: `MR`, `PT` or `CT` (§4.13.3.1) — observed `<MR>` in the public PV360 3.6 data |
-| `VisuInstanceDeIdentified` | YesNo | **[PV360]** whether the VISU parameters are anonymized (de-identified) |
-| `VisuInstanceDeIdentifyOption` | enum | **[PV360]** de-identification option; only valued when de-identified |
+| `VisuInstanceModality` | string | **[PV6.0+]** DICOM Modality term for the images: `MR`, `PT` or `CT` (declared in PV6.0.1 `proto/visu_extern.h` as `char[65]` and present on disk in 1,428/1,478 PV6.0/6.0.1, 114/114 PV7.0.0, and 100% of PV360 PROCNOs; absent in PV5.1) |
+| `VisuInstanceDeIdentified` | YesNo | **[PV360 3.4+]** whether the VISU parameters are anonymized (de-identified); introduced with the PV360 3.4 DICOM confidentiality profile (absent in sampled PV360 1.1 and 3.3 files, present in 100% of 3.4–3.7) |
+| `VisuInstanceDeIdentifyOption` | enum | **[PV360 3.4+]** de-identification option; only valued when de-identified |
 
 **`VisuVersion` values.** The ParaVision 360 manual gives the authoritative list (the PV5.1 and
 PV6.0.1 Parameter References only ever state "1 for ParaVision 4 and 5", never updated for their
@@ -2191,6 +2358,7 @@ These parameters fully describe the image geometry and data layout:
 | `VisuCoreOrientation` | double[1 or dependent count][9] | 3x3 orientation matrix. A single matrix applies to every frame when orientation is identical; otherwise its dependency is declared by `VisuGroupDepVals` |
 | `VisuCoreTransposition` | int[] | Dimension transposition per frame: `0` = no exchange; `n < VisuCoreDim` = exchange dimensions `n` and `n-1`; `VisuCoreDim` = exchange dimensions `0` and **`VisuCoreDim - 1`**. (The PV5.1/PV6 manuals write "0 and `VisuCoreDim`", which is one past the last dimension; PV360 3.6+ corrects it to `VisuCoreDim-1`, the only in-range reading.) **Optional** — written only when frames differ in transposition; its absence means no frame needs one. |
 | `VisuCoreReferenceCS` | enum | Reference coordinate system; defaults to the patient coordinate system |
+| `VisuCoreVoiLuts` | struct[] | **[PV360]** Array of VOI lookup-table definitions (`VisuVoiLutType`) per frame: may have 0, 1 (broadcast to all frames), or `VisuCoreFrameCount` elements (§4.13.3.2) |
 | `VisuCoreFrameType` | enum or enum[] | Type label for each frame (or frame-group-dependent set). The PV5.1 and PV6.0.1 headers declare it as `RECO_IMAGE_TYPE` (scalar in PV5.1, array in PV6.0.1), but the values used for VISU frames are a subset; see below |
 
 `RECO_image_type` describes what the reconstruction produces, while `VisuCoreFrameType` labels
@@ -2372,12 +2540,13 @@ expected set rather than a closed one:
 > encoding loop. A reader keying on `FG_DTI` to find diffusion encodings finds nothing on PV5.1.
 
 The same header also reserves the `VisuFGElemId` strings `COMPLEX_REAL` and `COMPLEX_IMAG` for
-elements of an `FG_COMPLEX` group. These are **element ids**, not `VisuCoreFrameType` values, and
-their declaration does not mean a file must write them. Public complex reconstructions instead
-use `VisuGroupDepVals` to tie `VisuCoreFrameType=( 2 ) REAL_IMAGE IMAGINARY_IMAGE` to a
-two-element `FG_COMPLEX`, with no `VisuFGElemId`. Do not confuse the reserved element ids with
-the aggregate `COMPLEX_IMAGE` frame-type value documented by PV360 1.0–3.4, nor expect that
-aggregate value in PV360 3.5+.
+elements of an `FG_COMPLEX` group (alongside predefined `DTI_*` tensor-map IDs and `CONTRAST_*`
+IDs for derived `FG_DTI` and `FG_CONTRAST_MAP` groups). These are **element ids**, not
+`VisuCoreFrameType` values, and their declaration does not mean a file must write them. Public
+complex reconstructions instead use `VisuGroupDepVals` to tie
+`VisuCoreFrameType=( 2 ) REAL_IMAGE IMAGINARY_IMAGE` to a two-element `FG_COMPLEX`, with no
+`VisuFGElemId`. Do not confuse the reserved element ids with the aggregate `COMPLEX_IMAGE`
+frame-type value documented by PV360 1.0–3.4, nor expect that aggregate value in PV360 3.5+.
 
 > **Parsing notes.**
 > - The leading frame group is not always `FG_SLICE`; combinations such as
@@ -2451,9 +2620,9 @@ is a **(nominal, actual) trigger-time struct** (`VisuTriggerTimeType`), not a ba
 | `VisuSubjectBirthDate` | string | Birth date (YYYYMMDD) |
 | `VisuSubjectSex` | enum | Optional: `MALE`, `FEMALE`, `UNDEFINED`, `UNKNOWN` |
 | `VisuSubjectComment` | string | Optional comments (PV360 maximum: 2047 characters) |
-| `VisuSubjectType` | enum | `Biped` (humans, monkeys…), `Quadruped` (rodents, dogs, cats, horses…), `Phantom`, `Other` (e.g. material), `OtherAnimal` (e.g. snakes) — **PV6.0.1+**; not present in PV5.1 `visu_pars` |
-| `VisuSubjectUid` | string | **[PV360]** unique subject identifier (§4.13.3.4) |
-| `VisuSubjectInstanceCreationDate` | time | **[PV360]** creation date of the subject instance (§4.13.3.4) |
+| `VisuSubjectType` | enum | `Biped` (humans, monkeys…), `Quadruped` (rodents, dogs, cats, horses…), `Phantom`, `Other` (e.g. material), `OtherAnimal` (e.g. snakes) — **PV6.0+**; not present in PV5.1 `visu_pars` |
+| `VisuSubjectUid` | string | **[PV6.0+]** unique subject identifier (declared in PV6.0.1 `proto/visu_extern.h` and present in 100% of sampled PV6.0, PV6.0.1, PV7.0.0, and PV360 PROCNOs; absent in PV5.1; PV360 §4.13.3.4) |
+| `VisuSubjectInstanceCreationDate` | time | **[PV6.0+]** creation date of the subject instance (declared in PV6.0.1 `proto/visu_extern.h` and present in 100% of sampled PV6.0–PV360 PROCNOs; absent in PV5.1; PV360 §4.13.3.4) |
 
 `VisuSubjectType` affects the geometry labelling of images (anatomical axis conventions differ between bipeds, quadrupeds, phantoms, etc.).
 
@@ -2482,9 +2651,9 @@ A series corresponds to a combination of EXPNO and PROCNO:
 | `VisuSubjectPosition` | enum | Position of the subject in the magnet (`PATIENT_POS_TYPE`): `Head_Supine`, `Head_Prone`, `Head_Left`, `Head_Right`, `Foot_Supine`, `Foot_Prone`, `Foot_Left`, `Foot_Right`. The position ParaVision was *told* at study setup (= `ACQ_patient_pos`), and therefore the frame `VisuCoreOrientation`/`VisuCorePosition` are written in — see [Section 12](#12-coordinate-systems) |
 | `VisuSeriesTypeId` | string | Series type identifier — see the value list below |
 | `VisuSeriesComment` | string | Free-text comment |
-| `VisuSeriesCreationId` | enum | **[PV360]** how the series came to be: `VCMN_ACQUISITION`, `VCMN_DERIVED`, `VCMN_DICOM_IMPORT` (§4.13.3.6) |
-| `VisuSeriesExperimentComment`, `VisuSeriesReferences` | string, struct[] | **[PV360]** experiment comment; references to related series (§4.13.3.6) |
-| `VisuSeriesFrameOfReferenceUid` | string | **[PV360]** frame-of-reference UID — "all image series with the same frame of reference are spatial related, i.e., the coordinate system is the same" (§4.13.3.6); a direct co-registration hint |
+| `VisuSeriesCreationId` | enum | **[PV360 3.x+]** how the series came to be: `VCMN_ACQUISITION`, `VCMN_DERIVED`, `VCMN_DICOM_IMPORT` (§4.13.3.6; absent in native PV360 1.1 `VisuVersion=4`, present in 100% of PV360 3.3–3.7) |
+| `VisuSeriesExperimentComment`, `VisuSeriesReferences` | string, struct[] | **[PV360 3.x+]** experiment comment; references to related series (§4.13.3.6; `VisuSeriesReferences` replaces PV5.1/PV6 `VisuSeriesReferenceUid` + PV6 `VisuSeriesReferenceTypeId`) |
+| `VisuSeriesFrameOfReferenceUid` | string | **[PV360 3.x+]** frame-of-reference UID — "all image series with the same frame of reference are spatial related, i.e., the coordinate system is the same" (§4.13.3.6; absent in native PV360 1.1 `VisuVersion=4`, present in 100% of PV360 3.3–3.7); a direct co-registration hint |
 | `VisuSeriesDenoisingInfo` | struct | **[PV360]** if valued, the series was denoised during reconstruction (neural-network denoising record: name/version/displayName/nickname/preDenoisingLevel/denoisingLevel — −1 meaning multiple levels, then recorded in `VisuDepValsDouble` on an `FG_RECONSTRUCTION` group — /numDirections) (§4.13.3.6) |
 
 **VisuSeriesNumber formula (deprecated):**
@@ -2549,7 +2718,8 @@ Optional parameters recording acquisition details for display/postprocessing:
 | `VisuAcqInversionTime` | double[] | TI values in ms |
 | `VisuAcqEchoTime` | double[] | TE values in ms |
 | `VisuAcqEchoTrainLength` | int | Echo train length |
-| `VisuAcqPhaseEncSteps` | int | Number of phase encoding steps |
+| `VisuAcqPhaseEncSteps` | int | Number of phase encoding steps — written through PV360 3.4, **dropped on disk in PV360 3.5–3.7** (0/162 sampled PV360 3.5–3.7 PROCNOs) |
+| `VisuMagneticFieldStrength` | double | **[PV360]** Nominal magnetic field strength in Tesla (PV360 §4.13.3.12; present in 100% of sampled PV360 1.1–3.7 PROCNOs, absent in PV5/PV6/PV7) |
 | `VisuAcqPixelBandwidth` | double | Bandwidth per pixel |
 | `VisuAcqFlipAngle` | double | Flip angle in degrees |
 | `VisuAcqSize` | int[] | Acquisition matrix size |
@@ -2561,6 +2731,7 @@ Optional parameters recording acquisition details for display/postprocessing:
 | `VisuAcqScanTime` | double | Total scan time in ms |
 | `VisuAcqAntiAlias` | double[] | Anti-alias oversampling factor per direction |
 | `VisuAcqPartialFourier` | double[] | Partial Fourier factors per dimension |
+| `VisuAcqParallelReductionFactor` | double[] | **[PV6.0+]** Acquisition-time parallel reduction factor per frame dimension (`VisuCoreDim` elements; present in 1,450/1,478 PV6.0/6.0.1, 103/114 PV7.0.0, and PV360 1.1–3.7; absent in PV5.1) |
 | `VisuAcqDiffusionBMatrix` | double[n][9] | Diffusion b-matrices in the subject coordinate system — first dimension is the number of b-matrices, second is the 9 row-major matrix elements |
 | `VisuAcqDiffusionGradOrient` | double[n][3] | **[PV7/PV360 2.0+]** diffusion gradient directions in the subject coordinate system; first dimension is the number of directions, second is the three-vector. DICOM emits an orientation only when the vector is not `(0,0,0)` |
 | `VisuAcqIsEpiSequence` | YesNo | Whether the sequence is an EPI sequence |
@@ -2645,11 +2816,13 @@ documented from PV6 through PV7 and every available PV360 manual (1.0–3.7). Do
 
 ### 7.11 Coil Parameters (VisuCoilTransmit/VisuCoilReceive)
 
-The coil groups describe the transmit and receive hardware. **The whole group is optional**, and
-it is PV6.0.1+ (consistent with the PV5.1 equipment note in
-[Section 7.8](#78-equipment-parameters-visuequipment)). Members per PV6 D02 §2.4.11.8 "Coil
-parameters" and PV360 §4.13.3.11 "MR Coil Parameters" (which adds the 64-character maxima and
-the `VisuMultiCoilStruct` type name):
+The coil groups describe the transmit and receive hardware. **The whole group is optional.**
+Although PV6 D02 §2.4.11.8 already documents these parameters and PV6.0.1 `Visu/VisuTypes.h`
+defines `enum VisuCoilType`, PV6.0.1 `proto/visu_extern.h` declares **none** of them and **0/1,478**
+sampled PV6.0/PV6.0.1 `visu_pars` files write them on disk; they first appear in stored
+`visu_pars` files in **PV7.0.0 (114/114)** and **PV360 (1.1–3.7, 100%)**. Members per PV6 D02
+§2.4.11.8 "Coil parameters" and PV360 §4.13.3.11 "MR Coil Parameters" (which adds the
+64-character maxima and the `VisuMultiCoilStruct` type name):
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -2669,6 +2842,70 @@ When one physical coil both transmits and receives, the two subgroups simply car
 values. Which receive *elements* were active is also recorded scan-side in `configscan`
 (`CONFIG_SCAN_receive_coil_select`, see [Section 4.2](#42-experiment-level-parameter-files)).
 
+### 7.12 Spectroscopy Parameters (VisuMrs, PV360)
+
+For MR spectroscopy and spectroscopic imaging (SVS, CSI, EPSI) datasets, ParaVision 360 populates
+the optional `VisuMrs*` subgroup inside `visu_pars` (PV360 3.6/3.7 Manual §4.13.3.12, pp.
+1176–1177, cross-checked against 41 PV360 3.5–3.7 MRS PROCNOs):
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `VisuMrsResonantNuclei` | string[nSpecDim] | Resonant nucleus names per spectral dimension (max 7 chars each). **Spelling warning:** the PV360 3.6/3.7 manual prints `VisuMrsResonantsNuclei`, while 41/41 stored files write `VisuMrsResonantNuclei` |
+| `VisuMrsTransmitterFreq` | double[nSpecDim] | **[observed on disk, undocumented in manual]** Transmitter frequency in MHz per spectral dimension — written in 41/41 sampled PV360 3.5–3.7 MRS `visu_pars` files alongside `VisuMrsResonantNuclei` |
+| `VisuMrsSpectralWidth` | double[nSpecDim] | Spectral width in Hz per spectral dimension |
+| `VisuMrsChemicalShiftReference` | double[nSpecDim] | Chemical shift at the transmitter frequency in ppm per spectral dimension |
+| `VisuMrsZeroFillsCnt` | int[nSpecDim] | Zero-fill points added to time-domain data before FT per spectral dimension |
+| `VisuMrsFrequencyCorrection` | YesNo | Whether B0-induced metabolite frequency drift was corrected |
+| `VisuMrsBaselineCorrection`, `VisuMrsBaselineCorrectionAmounts` | enum, double[] | Applied baseline correction technique (`VisuMrsBaselineCorrectionEnum`) and amounts |
+| `VisuMrsFirstOrderPhaseCorrection` | YesNo | Whether first-order phase correction was applied |
+| `VisuMrsPhaseCorrectionDescriptions` | string[nSets] | Descriptions of stored phase-correction angle sets (max 64 chars each) |
+| `VisuMrsZeroOrderPhaseCorrectionAngles`, `VisuMrsFirstOrderPhaseCorrectionAngles` | double[nSets][nSpectra] | Zero-order and first-order phase correction angles in degrees (`nSpectra` = product of non-spectral dims × `VisuCoreFrameCount`) |
+| `VisuMrsPreferredPhaseCorrection` | int | Index of the preferred phase-correction set (used for DICOM export; defaults to `0` if unset) |
+| `VisuMrsLocalizationTechnique` | enum | Volume localization technique (`VisuMrsLocalizationEnum`, e.g. PRESS, STEAM, SLASER, ISIS) |
+| `VisuMrsLocalization` | struct[] | Array of RF excitation slab structs (`VisuMrsLocalizationType`: slab thickness, orientation, and position) whose intersection defines the localized voxel |
+| `VisuMrsDecoupling`, `VisuMrsDecouplingInfo`, `VisuMrsDecouplingMethod` | YesNo, struct[], enum | Decoupling switch, per-channel info (`nucleus`, frequency in Hz, chemical shift ref in ppm), and method (`DEC_MLEV`, `DEC_WALTZ`, `DEC_NARROWBAND`, `DEC_USER_DEFINED`) |
+| `VisuMrsWaterReferencePhaseCorrection`, `VisuMrsWaterReferenceAcquisition` | YesNo, enum | Water-reference phase correction flag and acquisition source (`VisuMrsWaterReferenceEnum`) |
+| `VisuMrsAcquisitionType` | enum | Spectral encoding scheme (`VisuMrsAcquisitionEnum`) |
+| `VisuMrsPercentPhaseFieldOfView` | double | Ratio of phase FOV to read FOV in percent |
+| `VisuMrsExpLineBroadeningHz` | double | Exponential line-broadening factor in Hz |
+
+### 7.13 CT and PET VISU Parameters (VisuCt / VisuPt, PV360)
+
+On ParaVision 360 multimodality systems (PET/MR from PV360 1.0, CT from PV360 2.0), `visu_pars`
+carries modality-specific optional subgroups alongside `VisuInstanceModality` (`<CT>` or `<PT>`):
+
+**CT VISU subgroup (`VisuCt*`, PV360 3.6/3.7 Manual §4.13.3.13, pp. 1178–1180):**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `VisuCtVoltage`, `VisuCtCurrent` | double[] | X-ray tube voltage (kV) and current (µA) per frame (length 1 if shared) |
+| `VisuCtRotationDirection`, `VisuCtTubeAngle` | enum, double[] | Gantry rotation (`VCT_Clockwise`, `VCT_CounterClockwise`) and 2D kinetic gantry angle (deg) |
+| `VisuCtAcqFilter` | struct[] | Per-frame filter settings: `name` (max 64 chars), `type` (`VCT_WEDGE`, `VCT_BUTTERFLY`, `VCT_MULTIPLE`, `VCT_FLAT`, `VCT_SHAPED`, `VCT_NONE`), `material` (`VCT_MOLYBDENUM`, `VCT_ALUMINIUM`, `VCT_COPPER`, `VCT_RHODIUM`, `VCT_NIOBIUM`, `VCT_EUROPIUM`, `VCT_LEAD`, `VCT_MIXED`) |
+| `VisuCtAcquisitionType` | enum | `VCT_SEQUENCED`, `VCT_SPIRAL`, `VCT_CONSTANT_ANGLE`, `VCT_STATIONARY`, `VCT_FREE` |
+| `VisuCtCenterPositions`, `VisuCtRecoStitchingPartSize` | double[nCradle][3], int[nCradle] | Cradle center positions (mm, subject coordinates) and pixel counts contributed by each cradle position in stitched frames |
+| `VisuCtAcqTableInfo`, `VisuCtAcqInstrumentInfo`, `VisuCtPosition` | struct[] | Table (`height`, `speed`), geometry (`collimationWidth`, `totalCollimationWidth`, `centerSourcePixel`, `sourceDetectorDistance`, `gantryDetectorTilt`, `sourceDataCollectionDistance`, `dataCollectionDiameter`), and per-frame/cradle position (`dataCollectionCenter`, `recoTargetCenter`, `tablePosition`) |
+| `VisuCtReconstruction` | struct[] | `algorithm` (`VCT_FILTER_BACK_PROJ`, `VCT_ITERATIVE`, `VCT_UNKNOWN`), `convolutionKernel` (max 16 chars), `convolutionKernelGroup` (`VCT_CONV_BRAIN`/`SOFT_TISSUE`/`LUNG`/`BONE`/`CONSTANT_ANGLE`/`NONE`/`UNKNOWN`), `angle`, `imageFilter` |
+| `VisuCtXRayFocalSpotSize`, `VisuCtXRayExposureTime` | struct, double[] | Tube min/max focal spot size (mm) and per-frame exposure time (ms) |
+| `VisuCtHUCalibrationFactor`, `VisuCtIrradiationEventUID` | double, string[] | Hounsfield-unit attenuation calibration factor; DICOM irradiation event UID(s) |
+
+**PET VISU subgroup (`VisuPt*`, PV360 3.6/3.7 Manual §4.13.3.14, pp. 1180–1183):**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `VisuPtAcqStartConditions`, `VisuPtAcqStartValues` | enum[], double[] | Frame-group-dependent start triggers (`VPT_START_CNT`, `VPT_START_DENS`, `VPT_START_RDD`, `VPT_START_MANU`, `VPT_START_AUTO`, `VPT_START_CARD_TRIG`, `VPT_START_RESP_TRIG`) and threshold values |
+| `VisuPtAcqStopConditions`, `VisuPtAcqStopValues` | enum[], double[] | Frame-group-dependent stop triggers (`VPT_STOP_CNTS`, `VPT_STOP_DENS`, `VPT_STOP_RDD`, `VPT_STOP_MANU`, `VPT_STOP_OVFL`, `VPT_STOP_TIME` [ms], `VPT_STOP_CARD_TRIG`, `VPT_STOP_RESP_TRIG`) and values |
+| `VisuPtAcqDetectorInfo` | struct | Detector motion (`VPT_STATIONARY`, `VPT_STEP_AND_SHOOT`, `VPT_CONTINIOUS` [manual spelling], `VPT_WOBBLE`, `VPT_CLAMSHELL`, `VPT_UNKNOWN_MOTION_TYPE`), geometry (`VPT_CYLINDRICAL_RING`, …), opposing detector distance (mm), detector size (mm), collimator type, coincidence timing window (ns) |
+| `VisuPtAcqTableMotion`, `VisuPtAcqEnergyWindowRanges`, `VisuPtAcqCountsSource`, `VisuPtAcqCounts` | YesNo, range[], enum, double[] | Table motion flag; energy window limits (keV); `VPT_EMISSION` / `VPT_TRANSMISSION`; accumulated counts per frame |
+| `VisuPtRecoDecayCorrected`, `VisuPtRecoDecayCorrectionTime`, `VisuPtRecoDecayFactor` | YesNo, time, double[] | Decay correction flag, reference timestamp, and per-frame decay factors |
+| `VisuPtRecoAttenuationCorrected`, `VisuPtRecoScatterCorrected`, `VisuPtRecoScatterCorrectionMethod`, `VisuPtRecoScatterFractionFactor` | YesNo, YesNo, string, double | Attenuation and scatter correction metadata |
+| `VisuPtAcqDeadTimeCorrected`, `VisuPtAcqDeadTimeFactor`, `VisuPtRecoRandomsCorrectionMethod` | YesNo, double[], enum | Dead-time correction and randoms correction (`VPT_RANDOMS_NONE`, `DLYD`, `SING`, `PDDL`, `UNKNOWN`) |
+| `VisuPtRecoGantryMotionCorrected`, `VisuPtRecoSubjectMotionCorrected`, `VisuPtRecoCountLossNormalizationCorrected`, `VisuPtRecoNonUniformRadialSamplingCorrected`, `VisuPtAcqSensitivityCalibrated`, `VisuPtRecoSliceSensitivityFactor`, `VisuPtAcqDetectorNormalizationCorrected`, `VisuPtAcqTimeOfFlightUsed` | YesNo / double[] | Remaining PET quantitative-correction flags and per-frame slice sensitivity factors |
+| `VisuPtAcqInstrumentInfos`, `VisuPtRecoInfos` | struct[] | Per-frame PET table/gantry calibration (frame-group dependent) and reconstruction info (`type`: `VPR_2D`/`3D`/`3D_REBINNED`/`UNKNOWN`; `algo`: `VPRA_FILTER_BACK_PROJ`/`PROJECTION`/`RAMLA`/`MLEM`/`UNKNOWN`; `numIterations`, `numSubsets`, `fov[2]` in mm) |
+| `VisuPtAcqCompounds`, `VisuPtAcqCompoundUsage` | struct[], int[nFrames][nComp] | Radiopharmaceutical/isotope records (`radiopharmaceutical`, `compoundName`, `radionucloide` [manual spelling], `isotopeName`, `branchingFraction`, `halfLife` [s], `adminRoute`, `adminTime`, `adminDose` [MBq]) and frame-group-dependent compound index map |
+
+See [Section 13.4](#134-multimodality-ct-and-pet-formats-pv360) for the corresponding CT and PET
+`CONFIG_SCAN`, `ACQP`, `RECO`, and list-mode raw data formats.
+
 ---
 
 ## 8. D3/d3proc Parameters (Legacy Image Display)
@@ -2677,15 +2914,15 @@ The `d3proc` file contains legacy image display parameters. These are deprecated
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `DATTYPE` | enum or int | Data type, enum `DATTYPE_TYPE`: 0=`ip_bit`, 1=`ip_byte` (int8), 2=`ip_u_byte` (uint8), 3=`ip_short` (int16), 4=`ip_u_short` (uint16), 5=`ip_int` (int32), 6=`ip_u_int` (uint32). **ParaVision writes the symbol, not the ordinal** — real `d3proc` files contain `##$DATTYPE=ip_short` ([Zenodo 4048286](https://zenodo.org/records/4048286), expno 16) or `ip_int` — so a reader must accept both forms. In practice 2/3/5 are used, corresponding to `RECO_wordtype` `_8BIT_UNSGN_INT`/`_16BIT_SGN_INT`/`_32BIT_SGN_INT`. **`DATTYPE` cannot express float data**: `d3typ.h` contains `#define ip_float ip_int`, so a 32-bit float `2dseq` also reports `ip_int`. Always prefer `RECO_wordtype`/`VisuCoreWordType`. |
+| `DATTYPE` | enum or int | Data type, enum `DATTYPE_TYPE`: 0=`ip_bit`, 1=`ip_byte` (int8), 2=`ip_u_byte` (uint8), 3=`ip_short` (int16), 4=`ip_u_short` (uint16), 5=`ip_int` (int32), 6=`ip_u_int` (uint32). **Legacy PV2.1.1 writes numeric ordinals** (`##$DATTYPE=3`, `##$SEQTYPE=0`, observed in `pvconv` `sample.001`), whereas **PV3.0.1+** writes symbolic names (`##$DATTYPE=ip_short`, `##$SEQTYPE=slices`, observed in `ITK` `DCB120604.t61` and [Zenodo 4048286](https://zenodo.org/records/4048286)) — a reader must accept both forms. In practice 2/3/5 are used, corresponding to `RECO_wordtype` `_8BIT_UNSGN_INT`/`_16BIT_SGN_INT`/`_32BIT_SGN_INT`. **`DATTYPE` cannot express float data**: `d3typ.h` contains `#define ip_float ip_int`, so a 32-bit float `2dseq` also reports `ip_int`. Always prefer `RECO_wordtype`/`VisuCoreWordType`. |
 | `IM_SIX` | int | Image matrix length in x — the **fastest-varying** axis, i.e. the number of values per row. Written after transposition |
 | `IM_SIY` | int | Image matrix length in y — the number of rows. Written after transposition |
 | `IM_SIZ` | int | Flattened z/frame length; for 2-D data this is the frame count, while for 3-D data it includes the z matrix length (see below) |
 | `IM_SIT` | int | Matrix length in t; read as a separate stored dimension |
-| `SEQTYPE` | enum | Frame sequence type (`SEQTYPE_TYPE`, header order): `slices`, `echoes`, `ms_me`, `project`, `sl_tseq`, `pr_tseq`, `tseq_pr` |
+| `SEQTYPE` | enum or int | Frame sequence type (`SEQTYPE_TYPE`, header order 0–6): `slices` (0), `echoes` (1), `ms_me` (2), `project` (3), `sl_tseq` (4), `pr_tseq` (5), `tseq_pr` (6); numeric in PV2.1.1, symbolic in PV3.0.1+ |
 | `CEN_SLC` | int | Index of the centre slice |
 | `SIM_SIX` / `SIM_SIY` / `SIM_SIZ` / `SIM_SIT` | int | Sub-matrix sizes, with origins `SIM_X0` / `SIM_Y0` / `SIM_Z0` / `SIM_T0` |
-| `PR_STA` | 16-element array | Elements `[0]`, `[1]`, `[2]` are the physical FOV in cm for directions 0–2; `[15]` is the byte order (0 = little-endian, 1 = big-endian). Being one array it has a single element type — floating point — and fractional values are written verbatim (`5 5 0.5 0 …` in [Zenodo 4048286](https://zenodo.org/records/4048286) expno 9), so parse all sixteen as doubles |
+| `PR_STA` | 16-element array | Elements `[0]`, `[1]`, `[2]` are the physical FOV in cm for directions 0–2; `[15]` is the byte order (`0` = little-endian, `1` = big-endian — observed `1` in big-endian SGI PV2.1.1 `sample.001`). Being one array it has a single element type — floating point — and fractional values are written verbatim (`5 5 0.5 0 …` in [Zenodo 4048286](https://zenodo.org/records/4048286) expno 9), so parse all sixteen as doubles; PV2.1.1 `imnd` scans may omit the `( 16 )` dimension header |
 
 > **The manuals' `IM_SIX`/`IM_SIY` parentheticals are swapped.** Both parameter references
 > annotate `IM_SIX` as "(number of rows)" and `IM_SIY` as "(number of columns)" (PV5.1 D13
@@ -2818,10 +3055,11 @@ coordinate-origin shift of [Section 12](#12-coordinate-systems).
 
 > **`SUBJECT_version_nr` is not a version detector.** Every PV360 1.0–3.7 manual (which spells it
 > `SUBJECT_version_number`) states the value is 1 for ParaVision 2–6 and 3 for PV360, but stored
-> files disagree at both ends: PV5.1 writes `##$SUBJECT_version_nr=2`
-> ([Zenodo 4048286](https://zenodo.org/records/4048286)), PV6.0.1 and PV7 write `1`, and the
-> sampled PV360 3.7 subject writes `4`. Treat it as a parameter-set revision only; identify the
-> writing version from `ACQ_sw_version` / `VisuCreatorVersion`.
+> files disagree across generations: PV3.0.1 (`ITK` `DCB120604.t61`) and PV5.1
+> ([Zenodo 4048286](https://zenodo.org/records/4048286)) both write `##$SUBJECT_version_nr=2`,
+> PV6.0/PV6.0.1/PV7.0.0 write `1`, PV360 1.1 (`torino_fat_cest`) writes `3` (matching the
+> original PV360 manual text), and PV360 3.6–3.7 write `4`. Treat it as a parameter-set revision
+> only; identify the writing version from `ACQ_sw_version` / `VisuCreatorVersion`.
 
 ---
 
@@ -3193,22 +3431,39 @@ i.e. it is in the **magnet frame**, and the PV360 manual's own example says so: 
 Gradient is reversed in case of Subject Position = HEAD_PRONE" (axial: read Gx = 1, phase
 Gy = −1, slice Gz = −1).
 
+**The 8-position `M_pos` (`GTB_ObjPosMatrix`) table.** Reading the PV5.1 D13 / PV6.0.1 D02
+`ACQ_patient_pos` rules as `subject = M_pos · magnet` (every entry is a proper rotation,
+`det(M_pos) = +1`, `M_pos⁻¹ = M_posᵀ`, with `M_Foot_X = M_Head_X · Ry(π)`), the full table and
+its implied PV360 magnet-to-DICOM map `P_360 = VISU_DICOM_PV_MATRIX · M_pos` are:
+
+| `ACQ_patient_pos` | `M_pos` (`subject = M_pos · magnet`) | PV360 `P = diag(−1, −1, 1) · M_pos` | Corpus status |
+|---|---|---|---|
+| `Head_Supine` | `[[-1, 0, 0], [0, 1, 0], [0, 0, -1]]` | `[[1, 0, 0], [0, -1, 0], [0, 0, -1]]` | Verified (PV5.1–PV7 + 25 PV360 1.1/3.4/3.5 scans) |
+| `Head_Prone` | `[[1, 0, 0], [0, -1, 0], [0, 0, -1]]` | `[[-1, 0, 0], [0, 1, 0], [0, 0, -1]]` | Verified (PV5.1–PV7 + 100+ PV360 3.5–3.7 scans) |
+| `Head_Left` | `[[0, 1, 0], [1, 0, 0], [0, 0, -1]]` | `[[0, -1, 0], [-1, 0, 0], [0, 0, -1]]` | Manual only (untested) |
+| `Head_Right` | `[[0, -1, 0], [-1, 0, 0], [0, 0, -1]]` | `[[0, 1, 0], [1, 0, 0], [0, 0, -1]]` | Manual only (untested) |
+| `Foot_Supine` | `[[1, 0, 0], [0, 1, 0], [0, 0, 1]]` | `[[-1, 0, 0], [0, -1, 0], [0, 0, 1]]` | Manual only (untested) |
+| `Foot_Prone` | `[[-1, 0, 0], [0, -1, 0], [0, 0, 1]]` | `[[1, 0, 0], [0, 1, 0], [0, 0, 1]]` | **Verified** (PV360 1.1 2D RARE & 3D CSI, `MRS4Brain`, 0.0000 mm error) |
+| `Foot_Left` | `[[0, 1, 0], [-1, 0, 0], [0, 0, 1]]` | `[[0, -1, 0], [1, 0, 0], [0, 0, 1]]` | Manual only (untested) |
+| `Foot_Right` | `[[0, -1, 0], [1, 0, 0], [0, 0, 1]]` | `[[0, 1, 0], [-1, 0, 0], [0, 0, 1]]` | Manual only (untested) |
+
 > **Measured against the reconstruction, the files do what the manuals say.** Fitting, per
 > dataset, the signed-permutation matrix `P` for which `VisuCoreOrientation = S · M · Pᵀ` holds
-> with `S` a signed permutation — over ~1,500 acquisitions that have a `2dseq` (PV5.1, 6.0, 6.0.1,
-> 7.0.0, 360.3.4–3.7; 1,341 `Head_Supine`, 221 `Head_Prone`) — the direction of logical axis *j*
-> in the DICOM patient frame is `P · M[j]` with
+> with `S` a signed permutation — over ~1,850 acquisitions that have a `2dseq` (PV5.1, 6.0, 6.0.1,
+> 7.0.0, 360.1.1, 360.3.3–3.7) — the direction of logical axis *j* in the DICOM patient frame is
+> `P · M[j]` with
 >
 > | Generation | `ACQ_patient_pos` | `P` | Reading |
 > |---|---|---|---|
 > | PV5.1, PV6, PV7 | `Head_Supine` and `Head_Prone`, the same | `diag(−1, −1, 1)` | = `VISU_DICOM_PV_MATRIX` below: the matrix is in the ParaVision subject frame (L→R, P→A, F→H), Visu only converts it to DICOM, and the position cancels |
-> | PV360 | `Head_Prone` (78 scans) | `diag(−1, 1, −1)` | = `VISU_DICOM_PV_MATRIX · M_Head_Prone` (Gy, Gz negated): the matrix is in the magnet frame |
-> | PV360 | `Head_Supine` (1 scan) | `diag(1, −1, −1)` | = `VISU_DICOM_PV_MATRIX · M_Head_Supine` (Gx, Gz negated); reproduces that volume's `VisuCorePosition` to 1e-4 mm, where the Prone map gets the x sign wrong |
+> | PV360 | `Head_Prone` (100+ scans, 3.5–3.7) | `diag(−1, 1, −1)` | = `VISU_DICOM_PV_MATRIX · M_Head_Prone` (Gy, Gz negated): the matrix is in the magnet frame |
+> | PV360 | `Head_Supine` (25 imaging scans, 1.1/3.4/3.5: `torino_fat_cest` 20× 2D + 1× 3D, `CheShImP` 2D, `MRIReco.jl` 3D, Zenodo `16413108` 2× 3D) | `diag(1, −1, −1)` | = `VISU_DICOM_PV_MATRIX · M_Head_Supine` (Gx, Gz negated); reproduces all 2D positions to `< 1e-3 mm` and all 3D grids to `[0.0, 0.0, 0.5]` |
+> | PV360 | `Foot_Prone` (PV360 1.1 2D RARE 20 slices + 3D CSI, `MRS4Brain`) | `diag(1, 1, 1)` (`I`) | = `VISU_DICOM_PV_MATRIX · M_Foot_Prone` (Gx, Gy negated); reproduces both orientation and `VisuCorePosition` to `0.0000 mm` |
 >
 > So `P = VISU_DICOM_PV_MATRIX` on PV5.1–7 for every position, and
-> `P = VISU_DICOM_PV_MATRIX · M_pos` on PV360, `M_pos` the manual's table read as
-> `subject = M_pos · magnet` (`M_pos⁻¹ = M_posᵀ`). `Head_Left`/`Head_Right` and `Foot_*` do not
-> occur in the corpus, so their rows of the table are untested. A reader deriving
+> `P = VISU_DICOM_PV_MATRIX · M_pos` on PV360, `M_pos` from the table above. `Head_Left`,
+> `Head_Right`, `Foot_Supine`, `Foot_Left`, and `Foot_Right` do not yet occur in the corpus, so
+> those five rows remain untested on real data. A reader deriving
 > `VisuCoreOrientation`/`VisuCorePosition` from the acqp must not apply `ACQ_patient_pos` a second
 > time on PV5.1–7 — the matrix already carries it — and must apply it once on PV360.
 
@@ -3216,11 +3471,15 @@ Gy = −1, slice Gz = −1).
 > writes `VisuCoreOrientation`/`VisuCorePosition` in the DICOM patient frame of the position it was
 > told at study setup (`VisuSubjectPosition` = `ACQ_patient_pos`), which is anatomical only if that
 > declaration was true. Preclinical practice routinely leaves the default `Head_Supine` on an
-> animal lying prone — 2,589 of 3,009 `visu_pars` in the corpus declare `Head_Supine` — and two
-> acquisitions of the same prone setup, one declared `Head_Supine` and one `Head_Prone`, come out
-> of Visu rotated by π about F→H relative to each other. A reader that wants the frame of the
-> animal as it actually lay therefore has to reconcile the declaration with reality as a step
-> *after* Visu; that is not a second application of the position to the gradient matrix.
+> animal lying prone, and two acquisitions of the same prone setup, one declared `Head_Supine` and
+> one `Head_Prone`, come out of Visu rotated by π about F→H relative to each other. Starting in
+> **ParaVision 360 V3.4** (Distribution Note §1.4.5.2.1, pp. 37–39), Bruker pre-optimized rodent
+> protocols switched from storing geometry in absolute magnet coordinates to storing it in the
+> **subject coordinate system** (`Head_Prone`), so registering a prone animal as `Head_Supine` now
+> also inverts planned saturation slabs, shim volumes, and readout directions at acquisition time.
+> A reader that wants the frame of the animal as it actually lay therefore has to reconcile the
+> declaration with reality as a step *after* Visu; that is not a second application of the position
+> to the gradient matrix.
 
 **Image axes and first voxel, from acqp.** With `d_r, d_p, d_s = P·M[0], P·M[1], P·M[2]` and the
 slice centre `c = P · (ACQ_read_offset·M[0] + ACQ_phase1_offset·M[1] + ACQ_slice_offset·M[2])`
@@ -3248,6 +3507,17 @@ once modelled; the one that did not fit at first is the PV360 `Head_Supine` comp
 reconstruction above, which fits as soon as its position's `P` is used).
 With `VisuCoreDiskSliceOrder = disk_reverse_slice_order` the stored first frame is the far end of
 the slab ([Section 7.2](#72-core-image-description-visucore)).
+
+> **PV360 V3.7 half-pixel reconstruction shift fix.** The PV360 3.7 Distribution Note (p. 12)
+> reports that earlier ParaVision versions had an in-plane half-pixel FFT reconstruction shift
+> relative to the planned image position (most visible when overlaying low-resolution CSI on
+> high-resolution anatomical images, plus odd/even matrix dependency in phase reconstructions),
+> and that V3.7 fixed this shift in the image reconstruction. **Verified on Bruker's PV360 3.5,
+> 3.6, and 3.7 standard datasets:** `VisuCorePosition` itself did **not** change convention in
+> V3.7 — all 2D slices still satisfy `VisuCorePosition = c + (FOV_r/2)·d_r + (FOV_p/2)·d_p` to
+> `0.0000 px`, and 3D volumes still satisfy `(0.0, 0.0, +0.5)` voxel shift relative to `-FOV/2`.
+> Readers must therefore keep the same `VisuCorePosition` affine formula on PV360 3.7 while noting
+> that pre-3.7 and 3.7 reconstructed pixels can differ by 0.5 pixel in-plane.
 
 **Patient to image:** `VisuCoreOrientation` (3x3 matrix, `i = M * p`)
 
@@ -3303,7 +3573,7 @@ itself is stated in the PV6 parameter manual and the PV5.1 Geometry Editor docum
 | JCAMP-DX version | 4.24 | 4.24 |
 | Visu parameter version (`VisuVersion`) | 1 | 3 |
 | VisuSeriesNumber | Primary | Deprecated (use VisuExperimentNumber + VisuProcessingNumber) |
-| Coil parameters | No `VisuCoilTransmit`/`VisuCoilReceive` groups (equipment identity is in `VisuEquipment`) | Introduces optional transmit/receive groups with multi-coil support |
+| Coil parameters | No `VisuCoilTransmit`/`VisuCoilReceive` groups (equipment identity is in `VisuEquipment`) | Documented in PV6 D02, but **0/1,478** sampled PV6.0/6.0.1 `visu_pars` files write them; written on disk starting in **PV7.0.0** and **PV360** |
 | Acquisition parameters in Visu | Basic set | Extended set (encoding order, k-space trajectory, partial Fourier, flow compensation, spoiling, saturation, diffusion, tagging, cardiac/respiratory gating) |
 | `ACQ_experiment_mode` | `SingleExperiment`, `MultipleReceiverExperiment`, `ParallelExperiment` | adds `MpiExperiment` |
 | VisuInstanceType | Not present | STANDARD_INSTANCE or MINIMAL_INSTANCE |
@@ -3340,10 +3610,10 @@ marked — Bruker's login-gated standard datasets for 360.3.5 and 360.3.7:
 | Raw scan size | Given by `ACQ_jobs[n].scanSize` (`[0]`); stored type by `ACQ_ScanPipeJobSettings[n].storageDataType`, byte order by `BYTORDA` |
 | Study-level files | Adds `study.MR` (group `MR Extended STUDY_MODALITY`) and `study.PT` (PET), plus an adjustment-protocol directory — the edition-specific study tables (1.0 Table 3.9; 3.6 Table 4.4; 3.7 Table 4.5) spell it `AdjProtocol`, while released 360.3.6/3.7 studies write `AdjProtocols` on disk |
 | PROCNO files | `2dseq`, `id`, `methreco`, `reco`, `visu_pars` — the manual's table lists **no `d3proc` and no `procs`** |
-| PET (3.x manuals) | A second raw-data model exists for PET/MR systems: list-mode data lives on the PET reconstruction server under `<PetDataPath>/ParaVision/data/<user>/<studyDir>/<expno>`, not on the MR workplace — see the list-mode format below |
+| PET & CT (1.0/2.0+ manuals) | Multimodality PET (1.0+) and CT (2.0+) models: remote PET list-mode files (`<PetDataPath>/ParaVision/data/...`) and CT projections (embeddable in `.PvDatasets` from PV360 3.7); see [Section 13.4](#134-multimodality-ct-and-pet-formats-pv360) |
 | VisuVersion | `8` across 360.3.5–360.3.7 (see [Section 7.1](#71-dataset-administration-visuinstance)) |
 | Word type | `ACQ_ScanPipeJobSettings[j].storageDataType` — `STORE_32bit_signed` (default) or `STORE_64bit_float`; byte order comes from `BYTORDA` |
-| Pulse program | The manuals throughout 1.0–3.7 list a plain `pulseprogram` source file. **Observed in released 360.3.x datasets:** `pulseprogram.precomp` at the scan root and source under `lists/pp/<seq>.ppg` (e.g. `lists/pp/FLASH.ppg`) instead — accept either form |
+| Pulse program | The manuals throughout 1.0–3.7 list a plain `pulseprogram` source file. **Observed on disk:** PV360 1.1 still writes plain `pulseprogram` (with `uxnmr.info`/`par` and `specpar`, verified 22/22 in `torino_fat_cest`), whereas released 360.3.3–3.7 datasets write `pulseprogram.precomp` at the scan root and source under `lists/pp/<seq>.ppg` (e.g. `lists/pp/FLASH.ppg`) instead — accept either form |
 | Extra parameter files | `acqp.out`, `reco.out` (output snapshots), `shimcondition`, `methreco` (in PROCNO), `configscan` |
 | Logs | **Observed in 360.3.x:** `MxiAcqReco.log` (acquisition/reconstruction trace log, text) in the **PROCNO**; a PROCNO may also carry a `reports/` bundle, e.g. `reports/MapShimReport1/` with `MapShimReport1.pdf`, `.xml` and `Figures/Figure_<n>.svg` (public `T2star_map_MGE`, not in the manual's tables) |
 | Other observed EXPNO files | `MapShim` (public 3.6 data), `EpiGhostCorrPars-E<n>-P<n>` (observed only in Bruker's login-gated standard datasets) — method/adjustment side files, not documented in the manual's EXPNO table |
@@ -3365,76 +3635,63 @@ marked — Bruker's login-gated standard datasets for 360.3.5 and 360.3.7:
 > `ACQ_size = ( 1024, 1 )` while `scanSize = 400`. The raw word type comes from
 > `ACQ_ScanPipeJobSettings[j].storageDataType`, and the byte order from `BYTORDA`.
 >
-> The companion `ACQ_ScanPipeJobSettings[j]` records the storage policy. It is a **17-element
-> struct**, fully enumerated in the PV360 manual's Pipeline Acquisition section; the four that bear
-> on reading the file are called out in its Raw Data Files section. On disk the leading fields are
-> `(storeDataMode, storageDataType, displayMode, logTimeStamp, accumMode, …)`, e.g.
+> The companion `ACQ_ScanPipeJobSettings[j]` records the per-job acquisition-pipeline storage and
+> display policy. Its complete member list is officially documented in exact order in PV360 3.6/3.7
+> Manual §4.11.1.5 ("Pipeline Acquisition", pp. 1110–1112). **The struct grew monotonically across
+> PV360 releases without shifting indices `[0]`–`[12]`** (verified across 117 jobs in PV360
+> 1.1–3.7): **13 elements** in PV360 1.1 (`[0..12]`), **15 elements** in PV360 3.3–3.4 (adds
+> `[13..14]`), **16 elements** in PV360 3.5 (adds `[15]`), and **17 elements** in PV360 3.6–3.7
+> (adds `[16]`). Example from PV360 3.6 `T1_FLASH` ([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData)):
 > `(STORE_processed, STORE_32bit_signed, DISPLAY_each_accumulation, LOG_none, ACCUM_average, 1,
 > 2592, 0, 0, 2592, 2592, NORMALIZE_none, PIPELINE_processed, 0, STREAMING_none,
-> DISPLAY_CoilsSideBySide, 1)` — verbatim from the public PV360 3.6 `T1_FLASH` `acqp`
-> ([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData)). The
-> documented members are:
+> DISPLAY_CoilsSideBySide, 1)`.
 >
-> - `storeDataMode` — `STORE_processed` (default; after accumulation/averaging), `STORE_raw`
->   (before any accumulation), or `STORE_discard` (data is not written at all, so no
->   `rawdata.<title>` file exists for that job)
-> - `storageDataType` — `STORE_32bit_signed` (default) or `STORE_64bit_float`
-> - `nStoredScans` — scans actually written to disk; **corresponds to the file size**, even if the
->   scan was aborted
-> - `normalizeMode` — `NORMALIZE_none` or `NORMALIZE_divide_by_4rg` (normalise by receiver gain)
+> | Index | Member | Added in | Values / meaning |
+> |:-----:|--------|----------|------------------|
+> | `[0]` | `storeDataMode` | 1.0 | `STORE_processed` (after accumulation/averaging), `STORE_raw` (before accumulation), or `STORE_discard` (no `rawdata.<title>` written) |
+> | `[1]` | `storageDataType` | 1.0 | `STORE_32bit_signed` (default, 31-bit digitizer range) or `STORE_64bit_float` |
+> | `[2]` | `displayMode` | 1.0 | `DISPLAY_off`, `DISPLAY_each_scan`, `DISPLAY_each_accumulation`, `DISPLAY_each_pe_step` |
+> | `[3]` | `logTimeStamp` | 1.0 | `LOG_none`, `LOG_file` (writes `TimeStamps.txt` in EXPNO), `LOG_relation` (appends to `ACQ_InfoTimestamps`), `LOG_file_and_relation` (80 MHz resolution at `ADC_END`) |
+> | `[4]` | `accumMode` | 1.0 | `ACCUM_none`, `ACCUM_add`, `ACCUM_average` (default when averaging to prevent 31-bit clipping) |
+> | `[5]` | `innerNAccumWeight` | 1.0 | Length of `ACQ_ScanInnerAccumWeights[j]` |
+> | `[6]` | `innerNAccumLoops` | 1.0 | Interleave increment of inner accumulation loop |
+> | `[7]` | `outerNAccumWeight` | 1.0 | Length of `ACQ_ScanOuterAccumWeights[j]` |
+> | `[8]` | `outerNAccumLoops` | 1.0 | Interleave increment of outer accumulation loop |
+> | `[9]` | `nStoredScans` | 1.0 | Scans actually written to disk — **corresponds to the file size**, even if aborted (only valued after scan terminates) |
+> | `[10]` | `nAccumScans` | 1.0 | Scans in pipeline after accumulation |
+> | `[11]` | `normalizeMode` | 1.0 | `NORMALIZE_none` or `NORMALIZE_divide_by_4rg` (divides by `4 × RG`; lowers effective range from ~31 to ~23 bits at max RG=101) |
+> | `[12]` | `pipelineMode` | 1.0 | `PIPELINE_processed` (default) or `PIPELINE_raw` (passes unaccumulated data to reconstruction) |
+> | `[13]` | `storeScanTags` | 3.0 | Bitmask enabling storage of scan tags 0–3 in `ACQ_InfoScanTags` (§4.11.2.6) |
+> | `[14]` | `streamingMode` | 3.0–3.3 | `STREAMING_none` or `STREAMING_pipeline` (continuous streaming, proprietary) |
+> | `[15]` | `coilDisplayMode` | 3.5 | `DISPLAY_CoilsSideBySide` or `DISPLAY_CoilsOverlaid` |
+> | `[16]` | `antiAliasingRatio` | 3.6 | Displayed spectrum sweep-width ratio for MPI systems (default `1.0`; no effect on MRI) |
 >
-> Address the members by name rather than by position: the struct's full field order is not
-> documented, and only these four are specified.
+> Readers must accept 13-, 15-, 16-, and 17-element tuples — checking `len(fields)` rather than
+> assuming 17 elements — while `[0]`, `[1]`, `[9]`, and `[11]` stay at fixed indices across every
+> PV360 version.
 >
 > Time-domain values can be read as ADC input voltages: the range −10 V to +10 V maps onto the
 > integer range −2³⁰ to +2³⁰.
 
-#### PET list-mode raw data (PV360 PET/MR)
+**ParaVision 360 sub-release format timeline (V1.0 → V3.7).** Combining the PV360 3.7 Distribution
+Note ("What's new" V1.0–V3.7) with empirical checks across PV360 1.1, 3.3, 3.4, 3.5, 3.6, and 3.7
+datasets:
 
-On PET/MR systems the PET acquisition engine writes **list-mode (LM) files** — a proprietary
-binary format documented in the PV360 manual, §4.12.4–4.12.4.3 (default `<PetDataPath>` on the
-reconstruction server: `M:\albira_data\`). Each LM file is a fixed header followed by a list of
-detected coincidence (or single) events.
+| PV360 Release | `VisuVersion` | `ACQ_ScanPipeJobSettings` arity | Format / parameter milestones |
+|---|:---:|:---:|---|
+| **1.0 / 1.1** | `4` | 13 | PET modality plugin (`study.PT`, `VisuPt*`), NIfTI export (uncompressed `.nii` only), ATS multi-position (`ACQ_Ats*`), `VisuMagneticFieldStrength`, `SUBJECT_version_nr=3`, `GRPDLY=-1` sentinel (`ACQ_RxFilterInfo[].groupDelay` holds true delay), plain `pulseprogram` & EXPNO-level `visu_pars` still written (27/27 in 1.1) |
+| **2.0 / 2.0 pl1** | `4` | 13 | CT modality plugin (`VisuCt*`, CT `CONFIG_SCAN`/`ACQP`/`RECO`) for Si78 |
+| **3.0 – 3.2** | `5` | 15* | Spectroscopy switches from EXPNO `fid`/`fid.refscan` to PROCNO `fid_proc.64`/`fid_refscan.64` (float64) + `pv2tsdata/<procno>/` (`DTYPA=2`); Scan Tagging (`ACQ_InfoScanTags`, `storeScanTags`); Compressed Sensing (`PVM_EncCS*`); SLASER method (3.2) |
+| **3.3** | `6` | 15 | `VisuSeriesCreationId` and `VisuSeriesFrameOfReferenceUid` present on disk (100%); EXPNO-level `visu_pars` generally omitted on reconstructed scans |
+| **3.4** | `7` | 15 | `VisuInstanceDeIdentified` (DICOM Basic Confidentiality Profile); Bruker pre-optimized rodent protocols switch to subject-frame geometry (`Head_Prone`, §1.4.5.2.1); native Bruker methods begin writing `SW_h=0` in `acqp` (use `ACQ_jobs[].swh` / `PVM_EffSWh` / `PVM_SpecSWH`) |
+| **3.5** | `8` | 16 | Adds `coilDisplayMode` (`[15]`); drops `VisuAcqPhaseEncSteps` on disk; PET Histogram output format & OSEM-2D |
+| **3.6** | `8` | 17 | Adds `antiAliasingRatio` (`[16]`); `##ORIGIN` changes from `Bruker BioSpin MRI GmbH` to `Bruker BioSpin GmbH & Co. KG`; user-selectable `PVM_VoxExcOrder` |
+| **3.7** | `8` | 17 | Fixes in-plane half-pixel reconstruction shift (`VisuCorePosition` unchanged); Spectroscopy FFT normalization drops `1/N` to match TopSpin; `.PvDatasets` supports embedding remote PET `.lm` and CT raw projection files; `CONFIG_SCAN_coil_configuration_name` added |
 
-**LM file header** — "the header size is 176 bytes with an alignment of 4 bytes" (§4.12.4.1), in
-the manual's field order (the sizes sum to exactly 176):
+*\*3.0–3.2 manuals/data are not publicly available; arity 15 is observed in 3.3 and aligns with `storeScanTags` introduced in 3.0.*
 
-| Offset | Field | Type (bytes) |
-|-------:|-------|--------------|
-| 0 | `Identifier` | char[16] |
-| 16 | `RawCounts` | double (8) |
-| 24 | `AcqTime` | double (8) |
-| 32 | `Activity` (µCi) | double (8) |
-| 40 | `Isotope` | char[16] |
-| 56 | `DetectorSizeX` | double (8) |
-| 64 | `DetectorSizeY` | double (8) |
-| 72 | `StartTime` | double (8) |
-| 80 | `MeasurementTime` | double (8) |
-| 88 | `ModuleNumber` | int (4) |
-| 92 | `RingNumber` | int (4) |
-| 96 | `RingDistance` | double (8) |
-| 104 | `DetectorDistance` | double (8) |
-| 112 | `IsotopeHalfLife` | double (8) |
-| 120 | `Reserved` | float[8] (32) |
-| 152 | `Version` | char[2] |
-| 154 | `Reserved` | char[2] |
-| 156 | `GatePeriod` | double (8) |
-| 164 | `DOILayer` | ushort (2) |
-| 166 | `DecodingMethod` | short (2) |
-| 168 | `StudyNumber` | short (2) |
-| 170 | `Reserved` | char[6] |
-
-**Event records** — "each entry of a coincidence or single event uses 40 bytes" (§4.12.4.2):
-`Time` (double), `Energy1`/`Energy2` (float), `Amount` (float), `xPosition1`/`yPosition1`/
-`xPosition2`/`yPosition2` (ushort, 0–299), `Pair` (ushort), `GateFlag` (ushort). Note the
-listed fields sum to 32 bytes — the manual does not account for the remaining 8 of the stated
-40 (presumably alignment padding), so step records by 40 bytes, not by the field sum. A `Pair`
-number **greater than 255 marks a single event** rather than a coincidence. The pair numbering
-follows the detector geometry: "the 24 detector modules (3 rings with 8 modules each) are
-numbered clockwise (seen from the front)" (§4.12.4.3). The MR-side workstation sees only the
-per-study `study.PT` context ([Section 1.1](#11-study-level)); the LM data itself stays on the
-PET server. (The PV360 manual also documents CT parameter groups, §4.13.3.13/§4.13.6 — like PET
-reconstruction, beyond this document's MRI scope.)
+For PV360 multimodality PET list-mode files and CT/PET parameter groups, see
+[Section 13.4](#134-multimodality-ct-and-pet-formats-pv360).
 
 ### 13.2 ParaVision 7.0
 
@@ -3471,6 +3728,114 @@ Zenodo [4522220](https://zenodo.org/records/4522220)):
 > throughout the PV5.1/PV6.0.1 studies of
 > [Zenodo 5565584](https://zenodo.org/records/5565584). Like `.npz`/`.json`, these are not
 > ParaVision files and must be skipped.
+
+### 13.3 Legacy ParaVision (PV2.x, PV3.x, PV4.x)
+
+Pre-PV5 datasets follow the same three-level `<Study>/<EXPNO>/pdata/<PROCNO>` hierarchy and
+JCAMP-DX 4.24 syntax, but differ in method files, byte order, enum representation, and the
+absence of `visu_pars` before PV4. Verified against the PV2.1 MicroImaging Manual (`Z31722`) and
+real public studies from PV2.1.1 (`pvconv` `sample.001`, 5 scans) and PV3.0.1 (`ITK`
+`DCB120604.t61`, 1 scan):
+
+| Feature | PV2.x (observed PV2.1.1) | PV3.x (observed PV3.0.1) | PV4.x (documented) |
+|---|---|---|---|
+| `##ORIGIN` | `Bruker Medizintechnik GMBH` (pre-BioSpin) | `Bruker BioSpin MRI GmbH` | `Bruker BioSpin MRI GmbH` |
+| `$$ @vis=` comments | Absent | Present | Present |
+| Method file | Legacy `imnd` (`IMND_*`) and early PVM `method` (`PVM_*`) **coexist** in different EXPNOs of the same study | Same (`imnd` still used by classic sequences such as `MSME_TOMO`) | PVM `method` primary; `imnd` legacy |
+| `visu_pars` & `id` | **Absent** (geometry must be read from `acqp`, `reco`, `imnd`/`method`, and `d3proc`) | **Absent** | Introduced (`VisuVersion=1`, per PV5.1/PV6/PV360 manuals) |
+| `d3proc` enums | **Numeric ordinals** (`##$SEQTYPE=0`, `##$DATTYPE=3`) | **Symbolic names** (`##$SEQTYPE=slices`, `##$DATTYPE=ip_short`) | Symbolic names |
+| `d3proc` `PR_STA`/`PR_STP` | `imnd` scans omit the `( 16 )` dimension header; PVM `method` scans include `( 16 )` | Includes `( 16 )` | Includes `( 16 )` |
+| Byte order | Commonly **big-endian** on SGI IRIX/MIPS consoles (`BYTORDA=big`, `RECO_byte_order=bigEndian`, `PR_STA[15]=1`) | Transitioning to little-endian Linux (`BYTORDA=little`, `RECO_byte_order=littleEndian`, `PR_STA[15]=0`) | Little-endian |
+| `ACQ_experiments` | 4-tuple array `(<pdata_path>, 1, 1, 1)` mapping reconstruction paths | Dropped | Dropped |
+| `subject` | `SUBJECT_version_nr=2`, `SUBJECT_type=Human`, `SUBJECT_abs_date` bare Unix seconds | Same (verified in PV3.0.1 `DCB120604.t61`) | Same |
+
+**Reading PV2–PV3 data without `visu_pars`.** Because `visu_pars` does not exist prior to PV4,
+readers must obtain image dimensions, word type, byte order, and scaling from `reco`
+(`RECO_size`, `RECO_wordtype`, `RECO_byte_order`, `RECO_transposition`, `RECO_fov`,
+`RECO_map_slope`, `RECO_map_offset`) and `d3proc` (`IM_SIX`, `IM_SIY`, `IM_SIZ`, `IM_SIT`,
+`DATTYPE`, `PR_STA`), and orientation/offsets from `acqp` (`ACQ_grad_matrix`, `ACQ_slice_offset`,
+`ACQ_read_offset`, `ACQ_phase1_offset`, `ACQ_patient_pos`) or `imnd` (`IMND_fov` [cm],
+`IMND_slice_thick` [mm], `IMND_slicepack_*`). Always honor `BYTORDA` / `RECO_byte_order` /
+`PR_STA[15]` rather than assuming little-endian.
+
+### 13.4 Multimodality CT and PET Formats (PV360)
+
+ParaVision 360 supports preclinical **PET** (introduced in PV360 1.0 for Bruker PET Inline / PET
+Insert) and **CT** (introduced in PV360 2.0 for the Bruker Si78 CT) alongside MRI/MRS. Their
+reconstructed images share the standard `2dseq` + `visu_pars` container (`VisuInstanceModality` =
+`<CT>` or `<PT>`, with the `VisuCt*` / `VisuPt*` subgroups documented in
+[Section 7.13](#713-ct-and-pet-visu-parameters-visuct--visupt-pv360)), while their raw data and
+base-level `configscan`/`acqp`/`reco` parameter extensions follow modality-specific schemas
+(PV360 3.6/3.7 Manual §§4.12.4, 4.13.6, 4.13.7):
+
+#### PET list-mode raw data (PV360 PET/MR and PET/CT)
+
+On PET systems, the PET acquisition engine stores raw **list-mode (LM) files** on the PET
+reconstruction server under `<PetDataPath>/ParaVision/data/<user>/<studyDir>/<expno>` (default
+`<PetDataPath>`: `M:\albira_data\`), rather than on the MRI workplace computer (§4.12.4).
+Starting in **PV360 3.7** (Distribution Note p. 10), enabling *Export Raw Data* when exporting a
+`.PvDatasets` archive embeds these remote PET LM files (and remote CT raw projection files)
+inside the `.PvDatasets` archive; earlier PV360 versions exported only the local ParaVision
+metadata and reconstructed `2dseq`.
+
+**LM file header** — "the header size is 176 bytes with an alignment of 4 bytes" (§4.12.4.1), in
+the manual's field order (sizes sum to 176):
+
+| Offset | Field | Type (bytes) | Description |
+|-------:|-------|--------------|-------------|
+| 0 | `Identifier` | char[16] | Serial number of the PET instrument |
+| 16 | `RawCounts` | double (8) | Total raw counts detected |
+| 24 | `AcqTime` | double (8) | Total acquisition time [s] |
+| 32 | `Activity` | double (8) | Activity used in acquisition [µCi] |
+| 40 | `Isotope` | char[16] | Isotope name |
+| 56 | `DetectorSizeX` | double (8) | Detector surface width [mm] |
+| 64 | `DetectorSizeY` | double (8) | Detector surface height [mm] |
+| 72 | `StartTime` | double (8) | Elapsed time from acquisition start [s] |
+| 80 | `MeasurementTime` | double (8) | Elapsed time since injection [s] |
+| 88 | `ModuleNumber` | int (4) | Modules per detector ring |
+| 92 | `RingNumber` | int (4) | Number of detector rings |
+| 96 | `RingDistance` | double (8) | Distance between adjacent rings [mm] |
+| 104 | `DetectorDistance` | double (8) | Distance between opposite modules [mm] |
+| 112 | `IsotopeHalfLife` | double (8) | Isotope half-life [s] |
+| 120 | `Reserved` | float[8] (32) | Reserved |
+| 152 | `Version` | char[2] | File format version |
+| 154 | `Reserved` | char[2] | Reserved |
+| 156 | `GatePeriod` | double (8) | Period of the gating signal |
+| 164 | `DOILayer` | ushort (2) | Depth of interaction |
+| 166 | `DecodingMethod` | short (2) | Decoding method |
+| 168 | `StudyNumber` | short (2) | Study number |
+| 170 | `Reserved` | char[6] | Reserved |
+
+**Event records** — "each entry of a coincidence or single event uses 40 bytes" (§4.12.4.2):
+`Time` (double, absolute time [s] referred to injection time for decay correction),
+`Energy1`/`Energy2` (float, keV), `Amount` (float, dead-time-corrected event weight),
+`xPosition1`/`yPosition1`/`xPosition2`/`yPosition2` (ushort, `[0–299]` units from the detector
+module corner — scaled to mm using `DetectorSizeX`/`DetectorSizeY`), `Pair` (ushort), and
+`GateFlag` (ushort, `0` or `1` in gated mode). Note the listed fields sum to 32 bytes — the
+manual does not account for the remaining 8 bytes of the stated 40 (presumably alignment
+padding), so step records by 40 bytes, not by the field sum.
+
+- **Coincidence vs single events (`Pair`):** Values `0–255` index a detector-module pair (for a
+  3-ring, 24-module PET insert, pairs `0–107` map onto clockwise module numbers `0–7` on ring 3,
+  `8–15` on ring 2, and `16–23` on ring 1; §4.12.4.3). Values **`Pair > 255`** represent a
+  **single event**, with the detector module recovered as **`module = Pair - 256`**, for which
+  `Energy1`, `xPosition1`, and `yPosition1` hold the valid measurements (§4.12.4.2).
+
+#### PET parameter extensions (`CONFIG_SCAN`, `ACQP`, `RECO` — PV360 §4.13.7)
+
+| Group | Key parameters | Notes |
+|---|---|---|
+| `CONFIG_SCAN` (§4.13.7.1) | `CONFIG_SCAN_Compound` (struct: `compoundName`, `isotopeName`, `energyWindowLowLimit`/`HighLimit` [keV], `branchingFraction`, `halfLife` [s]), `CONFIG_SCAN_NumberOfRings`, `CONFIG_SCAN_DetectorsByRing` | Study-level context also stored in `study.PT` (`PT_study_isotope`, `PT_study_compound`, `PT_study_assay_time`, §4.13.2.3.2) |
+| `ACQP` (§4.13.7.2) | `ACQ_NumberOfFrames`, `ACQ_OutputFormat` (`PT_LIST_MODE_2_OUTPUT`, `PT_HISTOGRAM_OUTPUT`, `PT_RAW_MODE_OUTPUT`, `PT_SEMI_LIST_MODE_OUTPUT`, `PT_RAW_DEAD_TIME_OUTPUT`, `PT_RAW_SINGLES_*`, `PT_DEPRECATED_LIST_MODE_OUTPUT`), `ACQ_FrameStopCondition` (`PT_STOP_TIME`/`COUNTS`/`TIME_DECAY`), `ACQ_FrameStopValue`, `ACQ_FrameDelay`, `ACQ_FrameStartTime`, `ACQ_MeasurementTime`, `ACQ_Gating`, `ACQ_GatingTTLDuration`, `ACQ_EnergyWindowSize` / `ACQ_EnergyWindowLowLimit` / `HighLimit`, `ACQ_DetectorSize`/`Distance`/`RingDistance`, `ACQ_DecodeMethod` (`PT_COG`, `PT_RTP`, `PT_SortedRTP`), `ACQ_InputFormat` (`PT_RAW`, `PT_XYE11`, `PT_XYE13`), `ACQ_DoiLayer` | `PT_LIST_MODE_2_OUTPUT` adds gated list-mode support; `PT_HISTOGRAM_OUTPUT` + OSEM-2D added in PV360 3.5 |
+| `RECO` (§4.13.7.3) | `RECO_Algorithm` (`PT_RECO_ALGO_MLEM`, `PT_RECO_ALGO_OSEM`, `PT_RECO_ALGO_FBP`, `PT_RECO_ALGO_UNKNOWN`), `RECO_NumberOfIterations`, `RECO_ReconstructionType` (`PT_Single`, `PT_Dynamic`, `PT_Bed`), `RECO_DynamicReconstruction`, `RECO_Partitions` (`start`, `duration`), `RECO_GatedReconstruction`, `RECO_GatedPartitions`, `RECO_IGAssignment` / `RECO_IGAssignmentPath` (MR IntraGate assignment), `RECO_ScatterCorrection` / `Method` (`PT_DualEnergyWindow`, `PT_SingleScatterSimulation`), `RECO_RandomsCorrection`, `RECO_DecayCorrection` / `RECO_FilterReferenceTime`, `RECO_PartialVolumeCorrection`, `RECO_PSF_FWHM`, `RECO_AttenuationCorrection` / `RECO_ACMapPath`, `RECO_QIntersect`, `RECO_DetectorPixelSize`, `RECO_DetectorMatrix`, `RECO_FilterParameters` | Attenuation maps may be MR- or CT-derived |
+
+#### CT parameter extensions (`CONFIG_SCAN`, `ACQP`, `RECO` — PV360 §4.13.6)
+
+| Group | Key parameters | Notes |
+|---|---|---|
+| `CONFIG_SCAN` (§4.13.6.1) | `CONFIG_SCAN_ObjectToSource`, `CONFIG_SCAN_CameraToSource`, `CONFIG_SCAN_PixelSize` [mm], `CONFIG_SCAN_DetectorRows`, `CONFIG_SCAN_DetectorColumns`, `CONFIG_SCAN_CenterSourcePixel`, `CONFIG_SCAN_MinFocalSpotSize` / `MaxFocalSpotSize` [mm] | Introduced in PV360 2.0 (Bruker Si78 CT) |
+| `ACQP` (§4.13.6.2) | `ACQ_RawDataPath`, `ACQ_DataPrefixName`, `ACQ_Binning` (`0` = none, `1` = 2×2, `2` = 4×4), `ACQ_Filter` / `ACQ_FilterDescription`, `ACQ_Voltage` [kV], `ACQ_Current` [µA], `ACQ_Exposure` [ms], `ACQ_NumAverages`, `ACQ_RotStep` [deg] (`0.0` + `ACQ_Continuous=No` ⇒ 2D kinetic), `ACQ_Continuous`, `ACQ_ContinuousSpeed` (`0` = 7 deg/s, `1` = 28 deg/s), `ACQ_Degree360`, `ACQ_NumStitchingParts`, `ACQ_Size` (`[cols, rows, nProjections]`), `ACQ_PixSize` [µm], `ACQ_NumFramesInListMode`, `ACQ_SnapStartTime`/`Duration`, `ACQ_XRayExposureTime`, `ACQ_HUCalibrationFactor`, `ACQ_ScanAmbientDose` / `ACQ_StudyAmbientDose` | Raw projection images stay on the CT acquisition computer unless exported via PV360 3.7 *Export Raw Data* |
+| `RECO` (§4.13.6.3) | `RECO_FBPFilter` (`FILTER_Hamming`, `Hanning`, `Ramp`, `Cosine`, `SheppLogan`), `RECO_Cutoff`, `RECO_ApplyBeamHardening` / `Depth` / `Polynomial`, `RECO_Apply180Degree` / `StartView180Degree`, `RECO_RingCorrLevel` (`2n+1` neighbors), `RECO_ApplySmoothingKernel` (`SMOOTHING_BoxCarAsym`, `BoxCar`, `GAUSS`, width 0–10), `RECO_ApplyDefectMask` / `Alignment`, `RECO_AutomaticMapping` / `MapLowerLimit` / `MapUpperLimit`, `RECO_IsOversizeScan` (multi-cradle stitching/fusion), `RECO_IsListmodeScan` / `RECO_ChannelToSort` (`CHANNEL_Video`/`ECG`/`Breathing`/`External`) / `RECO_GateMap` (`GATE_Off`/`On`/`OnAndCombine`), `RECO_CalcHuScaling` | `RECO_CalcHuScaling` + `ACQ_HUCalibrationFactor` / `VisuCtHUCalibrationFactor` map attenuation values to Hounsfield Units |
 
 ---
 
@@ -3555,9 +3920,11 @@ where `scanSize` is the first `ACQ_jobs[N]` element (real-valued points per scan
 equal `ACQ_size[0]`**), `nStoredScans` is the number of scans written — take it from
 `ACQ_ScanPipeJobSettings[N]`, which is the field defined to correspond to the file size (see
 [Section 3.3](#33-rawdatajobn---job-based-raw-data-pv6)) — and `Nreceivers` is the number of active
-receivers for the job (count of `Yes` in `ACQ_ReceiverSelectPerChan[chanNum-1]`). Note the
-**`Nreceivers` factor**: for multi-channel PV360 acquisitions the file is that many times larger
-than a single-channel count would suggest. The stored type is given by
+receivers for the job (count of `Yes` in `ACQ_ReceiverSelectPerChan[chanNum-1]`, or
+`PVM_EncNReceivers` — do **not** count `Yes` in flat `ACQ_ReceiverSelect`, which unions all
+configured RF channels and overcounts on multi-RF-channel hardware). Note the **`Nreceivers`
+factor**: for multi-channel PV360 acquisitions the file is that many times larger than a
+single-channel count would suggest. The stored type is given by
 `ACQ_ScanPipeJobSettings[N].storageDataType`, and the byte order by `BYTORDA`.
 `ACQ_jobs_size` gives the number of acquisition *jobs*; each job whose `storeDataMode` is not
 `STORE_discard` writes one `rawdata.<title>` file.
@@ -3620,7 +3987,9 @@ DtiSpiral). The public PV7 SPIRAL/DtiSpiral files have equal `traj`, `trajDC` an
 counts.
 
 The `traj` is sized independently of the raw data; the read axis of the `fid`/`rawdata.jobN` may be
-oversampled relative to the trajectory sample count.
+oversampled relative to the trajectory sample count. Note that on UTE acquisitions, an exported
+`traj` file can contain theoretical rather than measured trajectories if trajectory measurement
+was not active or saved (PCI-Community topic 1213).
 
 > **Sourcing:** no Bruker manual documents `traj` or `b0`, and the toolbox headers the trajectory
 > parameters live in (`PvmTypes/TrajectoryTypes.h`) define only adjustment and reconstruction
