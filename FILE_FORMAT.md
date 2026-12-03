@@ -16,16 +16,17 @@ headers). Where the file-format manual and the on-disk parameter file disagree o
 the manual's `RECO_word_type` vs the stored `RECO_wordtype`), both forms are noted.
 
 The core format (directory layout, JCAMP-DX parameter files, `fid`/`2dseq` binary layouts)
-follows the Bruker manuals and headers. The ParaVision 360 specifics follow that version's own
-Programming & Administration manual — chapter "Data Formats" (§4.12 in the 3.6/3.7 manuals),
-"ParaVision Parameters" (§4.13), "Pipeline Acquisition" and "Digital Filtering" (§4.11.1.5–6),
-and "Spectroscopy Data Files" (§2.12.33.4) — together with the PV360 3.6/3.7 Distribution Notes
-(recording format-affecting changes back to PV360 1.0/2.0/3.0), cross-checked against real
-ParaVision data spanning PV 2.1.1 through PV360 3.7: public PV2.1.1 (`pvconv`), PV3.0.1 (`ITK`),
-PV5.1/6.0.1/7.0.0 Zenodo and GitHub/GitLab collections, PV360 1.1/3.3/3.5 (`MRS4Brain`), PV360
-3.4 (`MRIReco.jl`, `CheShImP`), PV360 3.5 (Zenodo `16413108`, `22976086`), PV360 3.6
+follows the Bruker manuals and headers. The ParaVision 7.0 and ParaVision 360 specifics follow
+each release's own official User / Programming & Administration manuals (`User_Manual_PV7.0.pdf`,
+`User_Manual_PV360_V1.0`–`V3.7`, chapter "Data Formats" §4.12 in 3.6/3.7, "ParaVision Parameters"
+§4.13, "Pipeline Acquisition" and "Digital Filtering" §4.11.1.5–6, and "Spectroscopy Data Files"
+§2.12.33.4), Distribution Notes (`6.0.1`, `7.0`, and `360.1.0`–`360.3.7`), DICOM Export Conformance
+Statements (`360.3.1`–`360.3.6`), and PET Method Notes — cross-checked against real ParaVision data
+spanning PV 2.1.1 through PV360 3.7: public PV2.1.1 (`pvconv`), PV3.0.1 (`ITK`), PV5.1/6.0.1/7.0.0
+Zenodo and GitHub/GitLab collections, PV360 1.1/3.3/3.5 (`MRS4Brain`, `torino_fat_cest`), PV360 3.4
+(`MRIReco.jl`, `CheShImP`), PV360 3.5 (Zenodo `16413108`, `22976086`), PV360 3.6
 ([github.com/cecilyen/PV360_StdData](https://github.com/cecilyen/PV360_StdData)), and — where
-marked — Bruker's PV360 standard datasets for 360.3.5–360.3.7 (PCI community download; Bruker
+marked — Bruker's 37 PV360 standard datasets for 360.3.5–360.3.7 (PCI community download; Bruker
 login required).
 
 Two classes of statement here are **not** manual-derived, and are marked as such where they
@@ -301,6 +302,7 @@ Each reconstruction directory contains the processed image data:
     fid_proc.64            # Combined/accumulated/corrected 64-bit double spectroscopy FIDs [PV360 3.0+, §2.12.33.4]
     fid_refscan.64         # Combined 64-bit double spectroscopy reference scan FID [PV360 3.0+, §2.12.33.4]
     reco.out               # [observed, PV360] Reconstruction output snapshot
+    recoNet                # [observed, PV360] Text reconstruction-network DSL written in place of `reco` for derived geometry-reformatted / registered PROCNOs (e.g. `OrthoReformating`, `VisuSeriesTypeId=<DERIVED_REGISTERED>`)
     MxiAcqReco.log         # [observed, PV360] Acquisition/reconstruction text log (older PV360 also writes MrAcqReco.log)
     reports/               # [observed, PV360] Adjustment/processing report bundles (e.g. MapShimReport1/)
     dicom/                 # DICOM export directory (written on export, not at reconstruction) — see below
@@ -353,12 +355,27 @@ Each reconstruction directory contains the processed image data:
   ([Zenodo 4522220](https://zenodo.org/records/4522220),
   [gitlab.com/naveau/bruker2nifti_qa](https://gitlab.com/naveau/bruker2nifti_qa),
   [Zenodo 3823441](https://zenodo.org/records/3823441)).
+- **`recoNet`** *(observed, PV360 3.7)* — plain-text ParaVision reconstruction-network DSL written
+  in place of `reco` for derived image-registration / geometry-reformatting PROCNOs (e.g.,
+  `pdata/2` `OrthoReformating` in Bruker's PV360 3.7 standard 3D FLASH datasets `2_T1_FLASH_3D`
+  and `14_T1_FLASH_3D_iso`: `VisuSeriesTypeId=<DERIVED_REGISTERED>`,
+  `VisuSeriesCreationId=VCMN_DERIVED`). It records the filter pipeline (`RecoFileSource`,
+  `RecoCastFilter`, `RecoScaleFilter`, `RecoMergeGeometryFilter{mode="Reformat"; ...}`,
+  `RecoCombineFilter`, `RecoFileSink`) and has no `reco`, `methreco`, or `reco.out`. Notably,
+  the resulting `2dseq` can pack **multiple 3D volumes as separate slice packages** in one file
+  (`VisuCoreDim=3`, `VisuCoreFrameCount=3`, `VisuCoreWordType=_32BIT_FLOAT`,
+  `VisuCoreSlicePacksDef=(0, 3)`, `VisuFGOrderDesc=(3, <FG_SLICE>, ...)` — e.g. 3 orthogonal
+  `320×320×320` float32 volumes = `393,216,000` bytes); readers that assume `FG_SLICE` only
+  indexes 2D slices mishandle this layout.
 - **`nifti/`** — NIfTI files written on *export* by ParaVision 360 (§2.15.7; spectroscopy export
   is not supported). Configurable as uncompressed NIfTI-1 (`.nii` or `.hdr`+`.img`) or NIfTI-2
   (`.nii`); gzip-compressed `.nii.gz` is not natively supported by PV360 export (PCI-Community
-  topic 1190). When the export option *Store Real World Values* is enabled, voxel values are
-  written as 64-bit floating-point (`double`) with `VisuCoreDataSlope`/`VisuCoreDataOffs`
-  applied; when disabled, the output datatype matches the reconstruction word type.
+  topic 1190). When *Store Real World Values* is enabled, voxel values are written as 64-bit
+  floating-point (`double`) with `VisuCoreDataSlope`/`VisuCoreDataOffs` applied; when disabled,
+  the output datatype matches the reconstruction word type. Observed PV360 3.7 exports set
+  `qform_code=1, sform_code=0`, convert `VisuCorePosition` from LPS to RAS by negating X and Y,
+  and split multi-slice-package 3D series (such as `OrthoReformating` `pdata/2`) into separate
+  `<study>_<expno>_<procno>_<pack>.nii` files (alongside timestamped copies).
 - **High-numbered adjustment EXPNOs (`900000/`, `900001/`, …).** ParaVision reserves EXPNOs
   starting at `900000` for internal automatic adjustment acquisitions — verified on disk in PV360
   1.1 (`torino_fat_cest` `900001/`: `ACQ_method=<Bruker:FieldMap>`,
@@ -1206,10 +1223,18 @@ listed where they differ:
 | `PVM_EncUseMultiRec`, `PVM_EncAvailReceivers`, `PVM_EncActReceivers`, `PVM_EncChanScaling` | — | Multi-receiver switch, available/active channels, per-channel scaling |
 
 PV360 additionally writes `PVM_EncCS*` (compressed sensing) and `PVM_EncGen*` (generalized
-3D/CAIPIRINHA encoding tables) — PV360 manual §2.11.1.6.1. Worked public examples:
-`##$PVM_EncOrder1=LINEAR_ENC` (PV5.1, [Zenodo 4048286](https://zenodo.org/records/4048286));
-`##$PVM_EncMatrix=( 2 ) 256 256`, `##$PVM_EncSteps1=( 256 ) -128 -127 ...`,
-`##$PVM_EncCentralStep1=1` (PV6.0.1, [Zenodo 4048253](https://zenodo.org/records/4048253)).
+3D/elliptical/CAIPIRINHA encoding tables: `PVM_EncGenOpt`, `PVM_EncGenEllipse`,
+`PVM_EncGenTotalSteps`, `PVM_EncGenSteps1`/`2`, `PVM_EncGenValues1`/`2`) — PV360 manual
+§2.11.1.6.1. When elliptical 3D encoding is active (`PVM_EncGenOpt=Yes`, `PVM_EncGenEllipse=Yes`),
+`PVM_EncGenTotalSteps` sets the actual number of acquired/stored readouts (`nStoredScans` in
+`ACQ_jobs`/`ACQ_ScanPipeJobSettings`, fewer than `PVM_EncMatrix[1] × PVM_EncMatrix[2]`), and
+`PVM_EncGenSteps1`/`PVM_EncGenSteps2` map each stored readout to its `(k_y, k_z)` index (verified
+to the exact byte in Bruker's PV360 3.7 standard 3D FLASH datasets: `17,842` steps vs `320×71` and
+`13,289` steps vs `160×106`, with `ACQ_size=(3) 1024 1 1` left as an unused placeholder). Worked
+public examples: `##$PVM_EncOrder1=LINEAR_ENC` (PV5.1,
+[Zenodo 4048286](https://zenodo.org/records/4048286)); `##$PVM_EncMatrix=( 2 ) 256 256`,
+`##$PVM_EncSteps1=( 256 ) -128 -127 ...`, `##$PVM_EncCentralStep1=1` (PV6.0.1,
+[Zenodo 4048253](https://zenodo.org/records/4048253)).
 
 **In-plane geometry** (PV5.1 A06 §6.3.3; PV360 §2.11.1.6 "Resolution Card"):
 
@@ -1542,7 +1567,22 @@ flowchart LR
 
 Where `integer(cycles)` represents additional loop cycles from method-specific parameters.
 
-**Object ordering:** The parameter `ACQ_obj_order` (int array of length NI) specifies the order in which objects are acquired. For example, interleaved slice acquisition reorders slices so that even-numbered slices are acquired before odd-numbered ones.
+**Object ordering:** The parameter `ACQ_obj_order` (int array of length `NI`) specifies the order in
+which objects are acquired. For example, interleaved multi-slice acquisition acquires even-numbered
+slices before odd-numbered ones. In a multi-slice, multi-echo Cartesian scan such as MGE, the echo
+objects of one slice are stored consecutively inside each interleaved slice block — e.g. PV7
+[Zenodo 4522220](https://zenodo.org/records/4522220) exp 26 (`NSLICES=5`, `ACQ_n_echo_images=8`,
+`NI=40`, `ACQ_phase_factor=1`, `ACQ_scan_size=One_scan`):
+
+```
+ACQ_obj_order = 0 1 2 3 4 5 6 7  16 17 ... 23  32 ... 39  8 ... 15  24 ... 31
+                └─ slice 0 (8 echoes) ─┘  └─ slice 2 ─┘  └─ slice 4 ─┘  └─ slice 1 ─┘  └─ slice 3 ─┘
+```
+
+Because `ACQ_scan_size=One_scan` writes one readout per object in `ACQ_obj_order` before advancing
+the phase-encode loop, consecutive scans in `fid` / `rawdata.job0` are consecutive **echoes** of
+the same slice and phase-encode line (not consecutive k-space `k_y` lines). This determines which
+axis `RECO_inp_order = REV_ALT_ROWS` reverses (see [Section 6.2](#62-input-reordering)).
 
 **Acquisition loop nesting (default).** The ParaVision 360 manual documents the default nesting of
 the acquisition loops, which fixes the order scans are written to `fid`/`rawdata.jobN` (Bruker
@@ -1716,7 +1756,7 @@ descriptive label of the resulting geometry.
 > scans), so one code path reads both, but the map to `VisuCoreOrientation` is fixed for
 > PV5.1/6/7 and position-dependent for PV360. Measured against the reconstruction, that is exactly
 > what the files do: on PV5.1/6/7 `Head_Supine` and `Head_Prone` share one map; on PV360
-> `Head_Prone`, `Head_Supine` (4 imaging scans across PV360 3.4–3.5), and **`Foot_Prone`** (PV360
+> `Head_Prone`, `Head_Supine` (25 imaging scans across PV360 1.1/3.4/3.5), and **`Foot_Prone`** (PV360
 > 1.1 2D RARE and 3D CSI in `MRS4Brain`, exact to 0.0000 mm) all match the manual's predicted maps
 > — [Section 12](#12-coordinate-systems). `Head_Left`/`Head_Right`, `Foot_Supine`, and
 > `Foot_Left`/`Foot_Right` do not yet occur in the corpus and remain untested. In every version
@@ -1882,12 +1922,62 @@ Changing `RECO_mode` resets other RECO parameters to defaults.
 
 ### 6.2 Input Reordering
 
-| Parameter | Values | Description |
-|-----------|--------|-------------|
-| `RECO_inp_order` | `NO_REORDERING`, `REV_ALT_ROWS` | Input data reordering |
+| Parameter | Type / Values | Description |
+|-----------|---------------|-------------|
+| `RECO_inp_order` | enum (`RECO_INP_REORDER`): `NO_REORDERING`, `REV_ALT_ROWS` | Input data reordering in the first (readout) direction |
+| `RecoReverseSegment` | int (`>= 0`) | **[PV6.0+]** Number of readout lines after which `REV_ALT_ROWS` even/odd parity restarts (`0` = no restart, alternate continuously across the stream; `> 0` = restart at unreversed line `0` every `RecoReverseSegment` lines). Declared beside `RECO_inp_order` in `proto/acq_extern.h`; absent in PV5.1, present in 100% of sampled PV6.0–PV360 3.7 `reco` files |
 
-- **NO_REORDERING** - Normal (default)
-- **REV_ALT_ROWS** - Reverse every second scan prior to processing (first direction only). Used for EPI data.
+- **`NO_REORDERING`** — Normal, default mode of operation.
+- **`REV_ALT_ROWS`** — Reverse the readout direction (first axis, per receiver) of every second
+  **acquired scan in acquisition order, prior to sorting/reordering into k-space** (first pass,
+  [Section 10.1](#101-standard-reconstruction); ignored during setup pipelines and forced to
+  `NO_REORDERING` when `ACQ_dim = 1`).
+
+> **`REV_ALT_ROWS` applies to both EPI and bipolar multi-echo methods (such as MGE) — do not key
+> reversal on sequence/scheme name, and do not apply it after `k_y` sorting.**
+>
+> The unit reversed is one readout line of the raw stream **before** phase-encode/object sorting,
+> reversed **per receiver** (do not reverse the receiver axis when `Nreceivers > 1`):
+>
+> - **Continuous stream (`RecoReverseSegment == 0`, `ACQ_scan_size = One_scan`):** reverse every
+>   odd readout in acquisition order (`i % 2 == 1`). In bipolar MGE (`EchoAcqMode = allEchoes`),
+>   consecutive scans in `fid` / `rawdata.job0` are consecutive echoes of one slice/phase-encode
+>   step (see the MGE `ACQ_obj_order` example in [Section 5.2](#52-scan-loop-structure)), so this
+>   reverses every odd echo along the readout axis. Reversing odd sorted `k_y` lines instead
+>   corrupts the image, while ignoring `REV_ALT_ROWS` for non-EPI leaves every odd echo mirrored.
+> - **Segmented echo trains (`RecoReverseSegment > 0`, `ACQ_scan_size = ACQ_phase_factor_scans`):**
+>   reverse readout `i` in acquisition order iff **`(i % RecoReverseSegment) % 2 == 1`**, restarting
+>   parity at `0` (unreversed) at the start of each echo train. For EPI-family methods (`EPI`,
+>   `DtiEpi`, `FAIR_EPI`, `CASL_EPI`, `T1_EPI`, `T2_EPI`, `T2S_EPI`, `EPSI`), `ATB_EpiSetRecoPars`
+>   sets **`RecoReverseSegment == PVM_EpiNEchoes`** (verified **177/177** across PV6.0–PV360 3.7,
+>   including 37 scans with odd train lengths such as `15, 17, 23, 25, 29, 31, 35, 61, 67`, where
+>   omitting the per-train restart flips parity on odd shots/frames). On multi-shot EPI, reversing
+>   *after* sorting by `PVM_EncSteps1` is also wrong whenever `NSegments` is even because sorted
+>   `k_y` parity tracks shot index rather than echo-in-train index.
+> - **Double-sampled EPI (`PVM_EpiCombine = Yes`):** `RecoReverseSegment` still equals
+>   `PVM_EpiNEchoes = 2 * PVM_EncMatrix[1] / NSegments` (e.g. PV7
+>   [Zenodo 4522220](https://zenodo.org/records/4522220) exp 10 `DtiEpi`: `32` echoes for 16 lines;
+>   exp 13 `EPI`: `24` echoes for 12 lines), and the reconstruction graph reverses the alternating
+>   echoes first (`REV0`) before splitting odd/even echoes into separate `RecoSortFilter` branches
+>   (`R10`, `R20`) and averaging.
+> - **PV5.1 fallback (no `RecoReverseSegment` on disk):** use continuous alternation (`0`) when
+>   `ACQ_scan_size = One_scan` and restart per echo train (`PVM_EpiNEchoes`, fallback
+>   `PVM_EncMatrix[1] // NSegments`) when `ACQ_scan_size = ACQ_phase_factor_scans`.
+>
+> Verified across every MGE reconstruction in the corpus (13/13; PV5.1–PV360 3.7) — `RECO_inp_order`
+> tracks readout polarity directly across both `fid` and PV360 `rawdata.job0` (`EchoAcqMode` is an
+> MGE-local method parameter):
+>
+> | ParaVision | `EchoAcqMode` | `RECO_inp_order` | `RecoReverseSegment` | `RecoReverseFilter` node |
+> |---|---|---|---|:---:|
+> | PV5.1 (`0.2H2`) | `positiveReadOutEchoes` | `NO_REORDERING` | absent | — |
+> | PV6.0.1 (`lego_phantom` exp 6) | `allEchoes` | `REV_ALT_ROWS` | `0` | ✓ |
+> | PV7.0.0 (`LEGO_PHANTOM_API_TEST` exp 26) | `allEchoes` | `REV_ALT_ROWS` | `0` | ✓ |
+> | PV360 3.5–3.7 (`T2star_map_MGE*` pos) | `positiveReadOutEchoes` | `NO_REORDERING` | `0` | — |
+> | PV360 3.6–3.7 (`T2star_map_MGE_mod_all`) | `allEchoes` | `REV_ALT_ROWS` | `0` | ✓ |
+>
+> See [Section 10.2](#102-multi-channel-reconstruction) for the full `RecoReverseFilter` stage
+> specification (`segment`, `revertAll`, `asymmetric`, `blockDim`).
 
 ### 6.3 FT Sizes and Output Sizes
 
@@ -2307,9 +2397,9 @@ The Visu parameter group contains the following subgroups:
 | `VisuInstanceDeIdentified` | YesNo | **[PV360 3.4+]** whether the VISU parameters are anonymized (de-identified); introduced with the PV360 3.4 DICOM confidentiality profile (absent in sampled PV360 1.1 and 3.3 files, present in 100% of 3.4–3.7) |
 | `VisuInstanceDeIdentifyOption` | enum | **[PV360 3.4+]** de-identification option; only valued when de-identified |
 
-**`VisuVersion` values.** The ParaVision 360 manual gives the authoritative list (the PV5.1 and
-PV6.0.1 Parameter References only ever state "1 for ParaVision 4 and 5", never updated for their
-own value):
+**`VisuVersion` values.** The ParaVision 360 manuals (expanded to the full list in V3.5) give the
+authoritative table — the PV5.1, PV6.0.1, and PV7.0 manuals (`User_Manual_PV7.0.pdf`) all repeat
+the unupdated sentence "For ParaVision 4 and 5 the version is 1":
 
 | `VisuVersion` | ParaVision |
 |:-------------:|------------|
@@ -2652,7 +2742,7 @@ A series corresponds to a combination of EXPNO and PROCNO:
 | `VisuSeriesTypeId` | string | Series type identifier — see the value list below |
 | `VisuSeriesComment` | string | Free-text comment |
 | `VisuSeriesCreationId` | enum | **[PV360 3.x+]** how the series came to be: `VCMN_ACQUISITION`, `VCMN_DERIVED`, `VCMN_DICOM_IMPORT` (§4.13.3.6; absent in native PV360 1.1 `VisuVersion=4`, present in 100% of PV360 3.3–3.7) |
-| `VisuSeriesExperimentComment`, `VisuSeriesReferences` | string, struct[] | **[PV360 3.x+]** experiment comment; references to related series (§4.13.3.6; `VisuSeriesReferences` replaces PV5.1/PV6 `VisuSeriesReferenceUid` + PV6 `VisuSeriesReferenceTypeId`) |
+| `VisuSeriesExperimentComment`, `VisuSeriesReferences` | string, struct[] | **[PV360 3.x+]** experiment comment; array of `ImageSeriesReference` 7-tuples `(<dataPath>, <studyName>, expno, procno, <visuUid>, <seriesTypeId>, <comment>)` linking derived series back to source series (§4.13.3.6, documented from PV360 3.5; replaces PV5.1/PV6 `VisuSeriesReferenceUid` + PV6 `VisuSeriesReferenceTypeId`) |
 | `VisuSeriesFrameOfReferenceUid` | string | **[PV360 3.x+]** frame-of-reference UID — "all image series with the same frame of reference are spatial related, i.e., the coordinate system is the same" (§4.13.3.6; absent in native PV360 1.1 `VisuVersion=4`, present in 100% of PV360 3.3–3.7); a direct co-registration hint |
 | `VisuSeriesDenoisingInfo` | struct | **[PV360]** if valued, the series was denoised during reconstruction (neural-network denoising record: name/version/displayName/nickname/preDenoisingLevel/denoisingLevel — −1 meaning multiple levels, then recorded in `VisuDepValsDouble` on an `FG_RECONSTRUCTION` group — /numDirections) (§4.13.3.6) |
 
@@ -2681,9 +2771,23 @@ for imported data:
 | `DERIVED_DTI` | DTI-derived maps | ✓ | ✓ |
 | `DERIVED_MASK` | Mask | ✓ | ✓ |
 | `DERIVED_MAP` | Parameter map | ✓ | ✓ |
+| `DERIVED_REGISTERED` | Registered / geometry-reformatted series (observed in PV360 3.7 `OrthoReformating` `pdata/2` with `recoNet`) | — | — |
 | `DERIVED_OTHER` | Other derived series | ✓ | ✓ |
 | `IMPORT_ACQUIRED` | Imported acquired series | — | ✓ |
 | `IMPORT_DERIVED` | Imported derived series | — | ✓ |
+
+> **Official `Visu*` → DICOM export mapping (`DICOMExportConformanceStatement.360.3.1–3.6.pdf`).**
+> Bruker's PV360 DICOM Export Conformance Statements confirm the exact parameter-to-tag links:
+> `VisuCoreOrientation` → `Image Orientation (Patient) (0020,0037)`, `VisuCorePosition` →
+> `Image Position (Patient) (0020,0032)`, `VisuCoreFrameThickness` → `Slice Thickness (0018,0050)`,
+> `VisuCoreSize` + `VisuCoreExtent` → `Pixel Spacing (0028,0030)`, `VisuSubjectPosition` →
+> `Patient Position (0018,5100)`, `VisuSubjectType` → `Anatomical Orientation Type (0010,2210)`,
+> `VisuCoreDataSlope`/`VisuCoreDataOffs` → `Rescale Slope (0028,1053)` / `Rescale Intercept (0028,1052)`
+> (with `Real World Value Mapping` populated only when `VisuCoreDataUnits` is non-empty, and CT
+> rescale tags storing attenuation factors rather than HU when no Hounsfield calibration is
+> available), and `VisuUid` → `Frame of Reference UID` / `SOP Instance UID` provenance. Export
+> conformance expanded from 7 SOP UIDs in PV360 3.1 to 52 in 3.2 (adding DICOMDIR & DICOM Import)
+> and 53 in 3.5 (adding MR Spectroscopy Storage with 23 `VisuMrs*` mappings).
 
 ### 7.8 Equipment Parameters (VisuEquipment)
 
@@ -3218,7 +3322,7 @@ count for reconstruction (PV360 manual §4.13.5.7.3).
 | `RecoCastFilter` | Cast data type (FLOAT / SIGNED / UNSIGNED, REAL / COMPLEX) |
 | `RecoZfillFilter` | Zero-fill to FT size |
 | `RecoFTShiftFilter` / `RecoFTFilter` | FT pre-shift / Fourier transform |
-| `RecoReverseFilter` | Reverse alternate rows (EPI) |
+| `RecoReverseFilter` | Reverse alternate readout lines in acquisition order (EPI and bipolar multi-echo methods such as MGE); configured by `RecoReverseSegment` |
 | `RecoSortFilter` | Reorder interleaved acquisition data |
 | `RecoBCFilter` | Baseline correction |
 | `RecoConjQnegFilter` | Quadrature options (conjugate / quad negation) |
@@ -3264,6 +3368,29 @@ ParaVision parameters (written as `\<ParamName\>` in the node text).
 **Sort parameters** (`RecoSortGroup`) describe how interleaved data is rearranged:
 `RecoSortDim`, `RecoSortSize`, `RecoSortRange`, `RecoSortSegment`, and `RecoSortMaps`
 (the packed mapping functions into the output data range).
+
+**Reverse-line filter (`RecoReverseFilter` & `RecoReverseSegment`).** In `USER_MODE` / PV360
+filter graphs, `RECO_inp_order = REV_ALT_ROWS` is implemented by a `RecoReverseFilter` stage in
+pass 0 wired **before** `RecoSortFilter` (e.g. `CAST0 -> REV0 -> FTS0 -> FT0 -> REORD0` on bipolar
+MGE, or `RGR0 -> REV0 -> Z0 -> EG0 -> FTS0 -> FT0 -> REORD0` after ramp regridding on EPI; one
+`REV<c>` node per receiver channel):
+
+```
+(<compute>, 0, <RecoReverseFilter REV0{segment=\<RecoReverseSegment\>}>)
+```
+
+Bruker's developer documentation (`RecoPublicStages.html#RecoReverseFilter` in PV360 3.6/3.7;
+`a00001.html#RecoReverseFilter` in PV6.0.1) defines four optional filter parameters:
+
+| Parameter | Type | Default | Semantics |
+|---|---|---:|---|
+| `segment` | `int` (`>= 0`) | `0` | Lines per segment before even/odd parity restarts at `0` (unreversed). When `0`, parity alternates continuously (`i % 2 == 1`); when `> 0`, line `i` is reversed iff `(i % segment) % 2 == 1`. Wired to `\<RecoReverseSegment\>` on main data paths (`0` for bipolar MGE, `PVM_EpiNEchoes` via `ATB_EpiSetRecoPars` for EPI/EPSI — 177/177 corpus match), or set to a literal on auxiliary reference paths (e.g. `RecoReverseFilter REV20{segment=3}` for a 3-echo dynamic EPI ghost-correction navigator branch in PV6.0.1 [Zenodo 4048253](https://zenodo.org/records/4048253) exp 16). *(Note: Bruker's own Doxygen example for `segment=3` has a print typo on line 5 `24 23 22 11`; per the stated restart rule, line 5 has `5 % 3 = 2` and is not reversed.)* |
+| `revertAll` | `bool` | `false` | Reverse every line instead of every second line (used when a stream has already been split into odd-only lines; note Bruker's prose calls this `reverseAll` while the parameter table names it `revertAll`) |
+| `asymmetric` | `bool` | `false` | Asymmetric UTE reversal: sets sample `0` to `0` and reverses the remaining points (`1 2 3 4 5 → 0 5 4 3 2`) |
+| `blockDim` | `int` (`>= 1`) | `1` | Dimension of blocks reversed (`1` = 1D readout lines along direction 0) |
+
+See [Section 6.2](#62-input-reordering) for the `RECO_inp_order` / `RecoReverseSegment` rules,
+MGE vs EPI parity behavior, and the PV5.1 fallback when `RecoReverseSegment` is absent.
 
 **GRAPPA parameters (parallel imaging acceleration):**
 - Processing mode — the enum `RECO_GRAPPA_PROC_MODE` (`GrappaProcStandard` = determine and apply
@@ -3673,37 +3800,52 @@ marked — Bruker's login-gated standard datasets for 360.3.5 and 360.3.7:
 > Time-domain values can be read as ADC input voltages: the range −10 V to +10 V maps onto the
 > integer range −2³⁰ to +2³⁰.
 
-**ParaVision 360 sub-release format timeline (V1.0 → V3.7).** Combining the PV360 3.7 Distribution
-Note ("What's new" V1.0–V3.7) with empirical checks across PV360 1.1, 3.3, 3.4, 3.5, 3.6, and 3.7
-datasets:
+**ParaVision 360 sub-release format timeline (V1.0 → V3.7).** Combining the complete PV360
+1.0–3.7 User Manuals, Distribution Notes, DICOM Export Conformance Statements (3.1–3.6), and
+Bruker's `paravision-updates` table with empirical checks across PV360 1.1, 3.3, 3.4, 3.5, 3.6,
+and 3.7 datasets:
 
 | PV360 Release | `VisuVersion` | `ACQ_ScanPipeJobSettings` arity | Format / parameter milestones |
 |---|:---:|:---:|---|
-| **1.0 / 1.1** | `4` | 13 | PET modality plugin (`study.PT`, `VisuPt*`), NIfTI export (uncompressed `.nii` only), ATS multi-position (`ACQ_Ats*`), `VisuMagneticFieldStrength`, `SUBJECT_version_nr=3`, `GRPDLY=-1` sentinel (`ACQ_RxFilterInfo[].groupDelay` holds true delay), plain `pulseprogram` & EXPNO-level `visu_pars` still written (27/27 in 1.1) |
+| **1.0 / 1.1** | `4` | 13 | PET modality plugin (`study.PT`, `VisuPt*`), NIfTI export (uncompressed `.nii` / `.hdr`+`.img`), ATS multi-position (`ACQ_Ats*`), `VisuMagneticFieldStrength`, `SUBJECT_version_nr=3`, `GRPDLY=-1` sentinel (`ACQ_RxFilterInfo[].groupDelay` holds true delay), plain `pulseprogram` & EXPNO-level `visu_pars` still written (27/27 in 1.1) |
 | **2.0 / 2.0 pl1** | `4` | 13 | CT modality plugin (`VisuCt*`, CT `CONFIG_SCAN`/`ACQP`/`RECO`) for Si78 |
-| **3.0 – 3.2** | `5` | 15* | Spectroscopy switches from EXPNO `fid`/`fid.refscan` to PROCNO `fid_proc.64`/`fid_refscan.64` (float64) + `pv2tsdata/<procno>/` (`DTYPA=2`); Scan Tagging (`ACQ_InfoScanTags`, `storeScanTags`); Compressed Sensing (`PVM_EncCS*`); SLASER method (3.2) |
-| **3.3** | `6` | 15 | `VisuSeriesCreationId` and `VisuSeriesFrameOfReferenceUid` present on disk (100%); EXPNO-level `visu_pars` generally omitted on reconstructed scans |
-| **3.4** | `7` | 15 | `VisuInstanceDeIdentified` (DICOM Basic Confidentiality Profile); Bruker pre-optimized rodent protocols switch to subject-frame geometry (`Head_Prone`, §1.4.5.2.1); native Bruker methods begin writing `SW_h=0` in `acqp` (use `ACQ_jobs[].swh` / `PVM_EffSWh` / `PVM_SpecSWH`) |
-| **3.5** | `8` | 16 | Adds `coilDisplayMode` (`[15]`); drops `VisuAcqPhaseEncSteps` on disk; PET Histogram output format & OSEM-2D |
+| **3.0 – 3.2** | `5` | 14–15* | Spectroscopy switches from EXPNO `fid`/`fid.refscan` to PROCNO `fid_proc.64`/`fid_refscan.64` (float64) + `pv2tsdata/<procno>/` (`DTYPA=2`, verified in `User_Manual_PV360_V3.0.pdf`); Scan Tagging (`ACQ_InfoScanTags`, `storeScanTags` added in 3.0 manual); Compressed Sensing (`PVM_EncCS*`); DICOM Export Conformance Statements begin (3.1) and expand to DICOMDIR/DICOM Import (3.2); CAIPIRINHA & SMS-EPI (3.1); SLASER method (3.2) |
+| **3.3** | `6` | 15 | Multi-shell DTI; `VisuSeriesCreationId` and `VisuSeriesFrameOfReferenceUid` present on disk (100%); EXPNO-level `visu_pars` generally omitted on reconstructed scans |
+| **3.4** | `7` | 15 | `VisuInstanceDeIdentified` (DICOM Basic Confidentiality Profile); Bruker pre-optimized rodent protocols switch to subject-frame geometry (`Head_Prone`, PV360 3.4 Distribution Note §1.1.5.2.1); native Bruker methods begin writing `SW_h=0` in `acqp` (use `ACQ_jobs[].swh` / `PVM_EffSWh` / `PVM_SpecSWH`) |
+| **3.5** | `8` | 16 | Adds `coilDisplayMode` (`[15]`) and documents `streamingMode` (`[14]`), `VisuMrs*`, `VisuSeriesReferences`, and MR Spectroscopy DICOM export (23 `VisuMrs*` tags); drops `VisuAcqPhaseEncSteps` on disk; PET Histogram output format & OSEM-2D |
 | **3.6** | `8` | 17 | Adds `antiAliasingRatio` (`[16]`); `##ORIGIN` changes from `Bruker BioSpin MRI GmbH` to `Bruker BioSpin GmbH & Co. KG`; user-selectable `PVM_VoxExcOrder` |
-| **3.7** | `8` | 17 | Fixes in-plane half-pixel reconstruction shift (`VisuCorePosition` unchanged); Spectroscopy FFT normalization drops `1/N` to match TopSpin; `.PvDatasets` supports embedding remote PET `.lm` and CT raw projection files; `CONFIG_SCAN_coil_configuration_name` added |
+| **3.7** | `8` | 17 | Fixes in-plane half-pixel reconstruction shift (`VisuCorePosition` unchanged); Spectroscopy FFT normalization drops `1/N` to match TopSpin; `.PvDatasets` supports embedding remote PET `.lm` and CT raw projection files (*Export Remote Data*); `CONFIG_SCAN_coil_configuration_name` added; standard 3D FLASH datasets include `Elliptical Encoding` (`PVM_EncGenEllipse=Yes`) and `pdata/2` `OrthoReformating` (`recoNet`, `DERIVED_REGISTERED`, 3× 3D `_32BIT_FLOAT` slice packages) |
 
-*\*3.0–3.2 manuals/data are not publicly available; arity 15 is observed in 3.3 and aligns with `storeScanTags` introduced in 3.0.*
+*\*`storeScanTags` is documented in `User_Manual_PV360_V3.0.pdf`–`V3.4.pdf` and `streamingMode` is first documented in `V3.5.pdf`, though 15-field tuples (including `STREAMING_none`) are already written on disk by PV360 3.3 (`MRS4Brain`).*
+
+> **Known format-affecting bugs in unpatched PV360 3.6 / 3.7 (Bruker official patch notes).**
+> Parsers reading real scanner archives should be aware of three format defects documented on
+> Bruker's ParaVision Archive patch list:
+> - **PV360 3.6 (`Patch-PCISW-10137`):** unpatched systems can reuse identical `VisuUid` and
+>   `VisuSeriesUid` across different image series, breaking UID-keyed deduplication and DICOM
+>   consistency.
+> - **PV360 3.7 (`Patch-PCISW-11057`):** DICOM export sets `InStackPositionNumber=1` on every
+>   slice and writes wrong slice order for `ReverseDiskSliceOrder` 2D image series that lack slice
+>   package parameters in `visu_pars` (e.g., Image Algebra outputs).
+> - **PV360 3.7 (`Patch-PCISW-11292`):** `FLOWMAP` movies swap data sorting between the Movie and
+>   Flow Encoding loops.
 
 For PV360 multimodality PET list-mode files and CT/PET parameter groups, see
 [Section 13.4](#134-multimodality-ct-and-pet-formats-pv360).
 
 ### 13.2 ParaVision 7.0
 
-The ParaVision 7 Programming & Administration manual (`Pv7Manual.pdf`) documents the dataset,
-parameter and DICOM model. It confirms that PV7 continues the PV6-era format rather than adopting
-ParaVision 360's raw-data model. Filesystem details marked **observed** below are additionally
-cross-checked against public PV7 datasets; they are not format requirements merely because they
-occur in those datasets.
+The ParaVision 7.0 User Manual (`User_Manual_PV7.0.pdf`, Data Formats chapter) and Distribution
+Note (`Distribution_Note_and_Installation_Guide_PV7.0.pdf`) confirm that PV7 continues the PV6-era
+format rather than adopting ParaVision 360's raw-data model — while introducing `DESS`, `B1Map`,
+`CASL_FcFLASH`, Saturation Transfer (CEST/MTC), 2-point Dixon Fat-Water Separation, Drift
+Compensation, and Gradient Linearity Correction. Filesystem details marked **observed** below are
+additionally cross-checked against public PV7 datasets; they are not format requirements merely
+because they occur in those datasets.
 
 ParaVision 7.0 is a newer version line (`ACQ_sw_version = <PV-7.0.0>`,
 `VisuCreatorVersion = <7.0.0>`). Unlike ParaVision 360, it is structurally a **continuation of the
-PV6 format** rather than a departure (PV7 manual §3.4.4, cross-checked against public dataset
+PV6 format** rather than a departure (`User_Manual_PV7.0.pdf`, cross-checked against public dataset
 Zenodo [4522220](https://zenodo.org/records/4522220)):
 
 | Feature | ParaVision 7.0 |
@@ -3770,13 +3912,15 @@ base-level `configscan`/`acqp`/`reco` parameter extensions follow modality-speci
 
 #### PET list-mode raw data (PV360 PET/MR and PET/CT)
 
-On PET systems, the PET acquisition engine stores raw **list-mode (LM) files** on the PET
-reconstruction server under `<PetDataPath>/ParaVision/data/<user>/<studyDir>/<expno>` (default
-`<PetDataPath>`: `M:\albira_data\`), rather than on the MRI workplace computer (§4.12.4).
-Starting in **PV360 3.7** (Distribution Note p. 10), enabling *Export Raw Data* when exporting a
-`.PvDatasets` archive embeds these remote PET LM files (and remote CT raw projection files)
-inside the `.PvDatasets` archive; earlier PV360 versions exported only the local ParaVision
-metadata and reconstructed `2dseq`.
+On PET/CT and PET/MR systems, Bruker separates storage across two machines (PV360 Manual §4.12.4;
+Bruker *ParaVision PET Data Backup Method Note 2025*): reconstructed PET, CT, and MR `PvDatasets`
+live on the **Workplace Computer**, whereas raw & list-mode (LM) PET files
+(`nmi_data/ParaVision/data/<user>`, or `<PetDataPath>/ParaVision/data/<user>/<studyDir>/<expno>`,
+legacy default `M:\albira_data\`) and raw CT projections (`Ct_data/<user>`) live on the separate
+**Reconstruction Server/Computer**. Starting in **PV360 3.7** (Distribution Note p. 10; Backup
+Method Note p. 3), enabling *Export Study to File → Compress Export File → Export Remote Data*
+embeds those remote PET LM and CT raw files inside the `.PvDatasets` archive; earlier PV360
+versions exported only the local ParaVision metadata and reconstructed `2dseq`.
 
 **LM file header** — "the header size is 176 bytes with an alignment of 4 bytes" (§4.12.4.1), in
 the manual's field order (sizes sum to 176):
@@ -3946,6 +4090,21 @@ three acquired scans are co-added into each stored scan. Using `nTotalScans` her
 The Bruker manual's own example — 4-channel 128×128 FLASH, `scanSize=256`, `nStoredScans=128` —
 gives `4 * 256 * 4 * 128 = 524,288` bytes, and the manual states the resulting layout as
 `Real(Scan1/Ch1) Imag(Scan1/Ch1) … Real(Scan128/Ch4) Imag(Scan128/Ch4)`.
+
+Worked example with **3D elliptical encoding** — Bruker's login-gated PV360 3.7 4-channel
+`2_T1_FLASH_3D` (`PVM_Matrix = 320×320×64`, `PVM_EncMatrix = 320×320×71`, `PVM_EncGenOpt=Yes`,
+`PVM_EncGenEllipse=Yes`, `PVM_EncGenTotalSteps=17842`; `ACQ_jobs = (640, 1, 4, 17842, 57,
+29498.5, 17842, 1, <job0>)`, `ACQ_size = (3) 1024 1 1` unused):
+
+```
+rawdata.job0 size = 4 * 640 * 4 * 17842 = 182,702,080 bytes   (matches the on-disk file exactly)
+```
+
+Notice that `17,842` is `PVM_EncGenTotalSteps` (not `320 * 71 = 22,720`), with each readout's
+`(k_y, k_z)` index given by `PVM_EncGenSteps1` / `PVM_EncGenSteps2`. The same scan's secondary
+reformatted reconstruction (`pdata/2`, `OrthoReformating`, `recoNet`, `VisuCoreDim=3`,
+`VisuCoreFrameCount=3`, `VisuCoreSize = 320×320×320`, `VisuCoreWordType = _32BIT_FLOAT`) stores
+three orthogonal 3D volumes back-to-back as `4 * 3 * 320 * 320 * 320 = 393,216,000` bytes.
 
 ### 14.5 Trajectory (`traj`) size
 
