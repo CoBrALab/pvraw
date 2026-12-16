@@ -453,18 +453,25 @@ class BrukerLoader:
         from brukerapi.jcampdx import JCAMPDX
 
         scanobj = self._study.get_scan(scan_id)
-        pdata_root = pathlib.Path(scanobj.pvobj.path) / 'pdata'
+        base_path = scanobj.pvobj.path
+        if isinstance(base_path, str):
+            base_path = pathlib.Path(base_path)
+        pdata_root = base_path / 'pdata'
         candidates = []
+        seen_rids = set()
         if reco_id is not None:
-            candidates.append(pdata_root / str(int(reco_id)))
+            rid_str = str(int(reco_id))
+            candidates.append(pdata_root / rid_str)
+            seen_rids.add(rid_str)
         if pdata_root.exists() and pdata_root.is_dir():
             numbered = sorted(
                 (int(p.name), p) for p in pdata_root.iterdir()
                 if p.is_dir() and p.name.isdigit()
             )
             for _, pdir in numbered:
-                if pdir not in candidates:
+                if pdir.name not in seen_rids:
                     candidates.append(pdir)
+                    seen_rids.add(pdir.name)
 
         for pdir in candidates:
             if not (pdir.exists() and pdir.is_dir()):

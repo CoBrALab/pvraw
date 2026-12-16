@@ -5,6 +5,7 @@ FieldMap/timing fixes in ``pvraw.lib.loader`` without requiring network data.
 """
 import datetime as dt
 import json
+import zipfile
 from types import SimpleNamespace
 
 import numpy as np
@@ -150,6 +151,32 @@ def test_save_bdata_tiles_via_nr_fallback_before_crop(tmp_path):
     bvals = np.loadtxt(tmp_path / 'nr_crop.bval')
     assert bvals.shape == (5,)
     assert np.allclose(bvals, [2000.0, 0.0, 1000.0, 2000.0, 0.0])
+
+
+def test_save_bdata_excludes_echo_group_from_tiling_multiplier(tmp_path):
+    # Multi-echo splits echoes into separate NIfTI files rather than stacking on axis 3,
+    # so ('echo', 2) must not cause bvals/bvecs to tile 2x before cropping.
+    loader = object.__new__(BrukerLoader)
+    base_bvals = np.array([0.0, 500.0, 1000.0, 1500.0])
+    base_bvecs = np.array([
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    loader.get_bdata = lambda scan_id, reco_id=1, voxel_frame=True: (
+        base_bvals.copy(),
+        base_bvecs.copy(),
+    )
+    loader.get_frame_groups = lambda scan_id, reco_id: [
+        ('slice', 5), ('echo', 2), ('diffusion', 4),
+    ]
+    loader.get_method = lambda scan_id: _Params(PVM_NRepetitions=1)
+    loader.get_acqp = lambda scan_id: _Params(NR=1)
+
+    loader.save_bdata(1, 'me_crop', dir=str(tmp_path), reco_id=1, num_volumes=3, crop=[1, 4])
+    bvals = np.loadtxt(tmp_path / 'me_crop.bval')
+    assert bvals.shape == (3,)
+    assert np.allclose(bvals, [500.0, 1000.0, 1500.0])
 
 
 # --------------------------------------------------------------------------- #
@@ -459,6 +486,45 @@ def test_load_pdata_params_reads_visu_and_reco_without_2dseq(tmp_path):
     assert vp['VisuCoilReceiveName'].value == 'RF ARR 400 1H'
     assert float(vp['VisuMrsChemicalShiftReference'].value) == pytest.approx(4.65)
     assert int(np.atleast_1d(rc['RECO_transposition'].value)[0]) == 1
+
+
+def test_load_pdata_params_works_on_zipfile_path_archive(tmp_path):
+    # .zip / .PvDatasets archives expose scanobj.pvobj.path as a zipfile.Path,
+    # which raises TypeError if wrapped in pathlib.Path(...).
+    archive = tmp_path / 'study.PvDatasets'
+    with zipfile.ZipFile(archive, 'w') as zf:
+        zf.writestr(
+            'study/7/pdata/1/visu_pars',
+            '##TITLE=Parameter List\n'
+            '##JCAMPDX=4.24\n'
+            '##DATATYPE=Parameter Values\n'
+            '##$VisuCoilReceiveName=( 65 )\n'
+            '<RF CP ARCHIVE>\n'
+            '##$VisuMrsChemicalShiftReference=4.7\n'
+            '##END=\n',
+        )
+        zf.writestr(
+            'study/7/pdata/1/reco',
+            '##TITLE=Parameter List\n'
+            '##JCAMPDX=4.24\n'
+            '##DATATYPE=Parameter Values\n'
+            '##$RECO_transposition=( 1 )\n'
+            '2\n'
+            '##END=\n',
+        )
+
+    with zipfile.ZipFile(archive, 'r') as zf:
+        scan_zpath = zipfile.Path(zf, at='study/7/')
+        loader = object.__new__(BrukerLoader)
+        scan = SimpleNamespace(pvobj=SimpleNamespace(path=scan_zpath))
+        loader._study = SimpleNamespace(avail=[7], avail_reco_id={}, get_scan=lambda sid: scan)
+
+        vp, rc = loader._load_pdata_params(7, reco_id=1)
+        assert vp is not None
+        assert rc is not None
+        assert vp['VisuCoilReceiveName'].value == 'RF CP ARCHIVE'
+        assert float(vp['VisuMrsChemicalShiftReference'].value) == pytest.approx(4.7)
+        assert int(np.atleast_1d(rc['RECO_transposition'].value)[0]) == 2
 
 
 # --------------------------------------------------------------------------- #
