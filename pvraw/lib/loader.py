@@ -22,6 +22,24 @@ class DataType(enum.Enum):
     NIFTI1 = 2
 
 
+# Magnet (x, y, z) -> DICOM patient LPS (R->L, A->P, F->H) rotation matrix
+# P = VISU_DICOM_PV_MATRIX @ M_pos (FILE_FORMAT.md Section 12, 8-position table).
+# Used when PVM_DwDirectScale == 'Yes' puts PVM_DwGradVec in magnet coordinates.
+_MAGNET_TO_DICOM_LPS = {
+    'Head_Supine': np.array([[ 1.0,  0.0,  0.0], [ 0.0, -1.0,  0.0], [ 0.0,  0.0, -1.0]]),
+    'Head_Prone':  np.array([[-1.0,  0.0,  0.0], [ 0.0,  1.0,  0.0], [ 0.0,  0.0, -1.0]]),
+    'Head_Left':   np.array([[ 0.0, -1.0,  0.0], [-1.0,  0.0,  0.0], [ 0.0,  0.0, -1.0]]),
+    'Head_Right':  np.array([[ 0.0,  1.0,  0.0], [ 1.0,  0.0,  0.0], [ 0.0,  0.0, -1.0]]),
+    'Foot_Supine': np.array([[-1.0,  0.0,  0.0], [ 0.0, -1.0,  0.0], [ 0.0,  0.0,  1.0]]),
+    'Foot_Prone':  np.array([[ 1.0,  0.0,  0.0], [ 0.0,  1.0,  0.0], [ 0.0,  0.0,  1.0]]),
+    'Foot_Left':   np.array([[ 0.0, -1.0,  0.0], [ 1.0,  0.0,  0.0], [ 0.0,  0.0,  1.0]]),
+    'Foot_Right':  np.array([[ 0.0,  1.0,  0.0], [-1.0,  0.0,  0.0], [ 0.0,  0.0,  1.0]]),
+}
+for _side in SUBJECT_POSE['side']:
+    _MAGNET_TO_DICOM_LPS[f'Tail_{_side}'] = _MAGNET_TO_DICOM_LPS[f'Foot_{_side}']
+del _side
+
+
 def _bids_fieldmap_units(raw_units):
     """Map a Bruker ``VisuCoreDataUnits`` value to a valid BIDS fieldmap unit.
 
@@ -305,7 +323,10 @@ class BrukerLoader:
 
     @property
     def subj_sex(self):
-        return self._subject_value('SUBJECT_sex') or self._subject_value('SUBJECT_gender')
+        return (self._subject_value('SUBJECT_sex')
+                or self._subject_value('SUBJECT_gender')
+                or self._subject_value('SUBJECT_sex_animal')
+                or self._subject_value('SUBJECT_sex_human'))
 
     @property
     def subj_type(self):
@@ -412,20 +433,74 @@ class BrukerLoader:
         scanobj = self._study.get_scan(scan_id)
         return scanobj.get_dataset(reco_id).parameters
 
+    def _load_pdata_params(self, scan_id, reco_id=None):
+        """Load ``(visu_pars, reco)`` for ``scan_id`` / ``reco_id``, even without ``2dseq``.
+
+        When the requested reconstruction carries a ``2dseq``, reuse the cached
+        `brukerapi` dataset. Otherwise (e.g. a PV360 MRS scan with only
+        ``pdata/<n>/fid_proc.64`` + ``visu_pars`` + ``reco``), read the JCAMP-DX
+        files directly from ``pdata/<n>`` via ``brukerapi.jcampdx.JCAMPDX``.
+        """
+        avail = self.avail_reco_id.get(scan_id) or []
+        if avail and (reco_id is None or reco_id in avail):
+            use_rid = reco_id if reco_id in avail else avail[0]
+            try:
+                ds_2d = self._study.get_scan(scan_id).get_dataset(use_rid)
+                return ds_2d.parameters.get('visu_pars'), ds_2d.parameters.get('reco')
+            except Exception:
+                ds_2d = None
+
+        from brukerapi.jcampdx import JCAMPDX
+
+        scanobj = self._study.get_scan(scan_id)
+        pdata_root = pathlib.Path(scanobj.pvobj.path) / 'pdata'
+        candidates = []
+        if reco_id is not None:
+            candidates.append(pdata_root / str(int(reco_id)))
+        if pdata_root.exists() and pdata_root.is_dir():
+            numbered = sorted(
+                (int(p.name), p) for p in pdata_root.iterdir()
+                if p.is_dir() and p.name.isdigit()
+            )
+            for _, pdir in numbered:
+                if pdir not in candidates:
+                    candidates.append(pdir)
+
+        for pdir in candidates:
+            if not (pdir.exists() and pdir.is_dir()):
+                continue
+            vp_path = pdir / 'visu_pars'
+            rc_path = pdir / 'reco'
+            visu_pars = None
+            reco = None
+            if vp_path.exists() and vp_path.is_file():
+                try:
+                    visu_pars = JCAMPDX(vp_path)
+                except Exception:
+                    visu_pars = None
+            if rc_path.exists() and rc_path.is_file():
+                try:
+                    reco = JCAMPDX(rc_path)
+                except Exception:
+                    reco = None
+            if visu_pars is not None or reco is not None:
+                return visu_pars, reco
+
+        if avail:
+            try:
+                ds_2d = self._study.get_scan(scan_id).get_dataset(avail[0])
+                return ds_2d.parameters.get('visu_pars'), ds_2d.parameters.get('reco')
+            except Exception:
+                return None, None
+        return None, None
+
     def is_mrs(self, scan_id, reco_id=None):
         """True when ``scan_id`` is an MR spectroscopy scan."""
         from . import mrs
 
         method = self.get_method(scan_id)
         acqp = self.get_acqp(scan_id)
-        visu_pars = None
-        avail = self.avail_reco_id.get(scan_id) or []
-        if avail:
-            rid = reco_id if reco_id in avail else avail[0]
-            try:
-                visu_pars = self._get_visu_pars(scan_id, rid)
-            except Exception:
-                visu_pars = None
+        visu_pars, _ = self._load_pdata_params(scan_id, reco_id=reco_id)
         return mrs.is_mrs_scan(method=method, acqp=acqp, visu_pars=visu_pars)
 
     def get_mrs_sources(self, scan_id, reco_id=None):
@@ -448,18 +523,7 @@ class BrukerLoader:
                 f'No loadable {kind} dataset found for ScanID:[{scan_id}] RecoID:[{reco_id}].')
 
         rid = sources['reco_id'] or reco_id
-        visu_pars = None
-        reco = None
-        avail = self.avail_reco_id.get(scan_id) or []
-        if avail:
-            use_rid = rid if rid in avail else avail[0]
-            try:
-                ds_2d = self._study.get_scan(scan_id).get_dataset(use_rid)
-                visu_pars = ds_2d.parameters.get('visu_pars')
-                reco = ds_2d.parameters.get('reco')
-            except Exception:
-                visu_pars = None
-                reco = None
+        visu_pars, reco = self._load_pdata_params(scan_id, reco_id=rid)
 
         scan_method = None
         scan_acqp = None
@@ -516,13 +580,21 @@ class BrukerLoader:
         """Number of echoes when the reconstruction is genuinely multi-echo, else False.
 
         A field map stores its two echoes as one derived image and is handled
-        separately, so it is not multi-echo here.
+        separately, so it is not multi-echo here. Recognises both the Bruker
+        method name (``Bruker:FieldMap`` / ``FieldMap``) and B0-map protocol
+        names (``FieldMap``, ``B0Map*``, ``ADJ_B0MAP``).
         """
         visu_pars = self._get_visu_pars(scan_id, reco_id)
+        acqp = self.get_acqp(scan_id)
+        method = self.get_method(scan_id)
         protocol = str(get_value(visu_pars, 'VisuAcquisitionProtocol')
-                       or get_value(self.get_acqp(scan_id), 'ACQ_protocol_name')
+                       or get_value(acqp, 'ACQ_protocol_name')
                        or '')
-        if 'FieldMap' in protocol:
+        method_name = str(get_value(method, 'Method')
+                          or get_value(acqp, 'ACQ_method')
+                          or '')
+        if (re.search(r'fieldmap|b0map', method_name, re.IGNORECASE)
+                or re.search(r'fieldmap|b0map', protocol, re.IGNORECASE)):
             return False
         for name, size in self.get_frame_groups(scan_id, reco_id):
             if name == 'echo':
@@ -633,6 +705,33 @@ class BrukerLoader:
             bvecs[0, :] = -bvecs[0, :]
         return bvecs
 
+    @staticmethod
+    def _transposition_matrix(t0, ndim=2):
+        """3x3 axis-permutation matrix for Bruker ``RECO_transposition`` /
+        ``VisuCoreTransposition`` code ``t0`` (FILE_FORMAT.md 6.9, 7.2).
+
+        - ``0``: identity
+        - ``0 < t0 < ndim``: swap 0-based axes ``t0 - 1`` and ``t0``
+        - ``t0 == ndim``: swap 0-based axes ``0`` and ``ndim - 1``
+        """
+        perm = np.eye(3, dtype=float)
+        if t0 <= 0 or ndim < 2:
+            return perm
+        if t0 < ndim:
+            a, b = t0 - 1, t0
+        elif t0 == ndim:
+            a, b = 0, ndim - 1
+        else:
+            return perm
+        if a < 3 and b < 3 and a != b:
+            perm[[a, b]] = perm[[b, a]]
+        return perm
+
+    @staticmethod
+    def _magnet_to_dicom_lps(position):
+        """3x3 rotation mapping magnet ``(x, y, z)`` into DICOM LPS patient frame."""
+        return _MAGNET_TO_DICOM_LPS.get(str(position), _MAGNET_TO_DICOM_LPS['Head_Supine'])
+
     def get_bdata(self, scan_id, reco_id=None, *, voxel_frame=False, pack_idx=0):
         """Return ``(bvals, bvecs)`` for a diffusion scan.
 
@@ -642,23 +741,44 @@ class BrukerLoader:
         from the DICOM-LPS diffusion B-matrix (``VisuAcqDiffusionBMatrix`` /
         ``PVM_DwBMatPat``) projected through ``brukerapi``'s per-package LPS
         affine (invariant to subject pose and quadruped frame), falling back to
-        ``PVM_DwBMat`` / ``PVM_DwGradVec`` with transposition and slice-order
-        transforms on PV5.1, and applying the FSL radiological x-flip when
-        ``det(final_affine[:3, :3]) > 0``.
+        ``PVM_DwBMat`` / ``PVM_DwGradVec`` with transposition, slice-order, and
+        magnet-to-patient transforms, and applying the FSL radiological x-flip
+        when ``det(final_affine[:3, :3]) > 0``.
         """
         method = self.get_method(scan_id)
         if not voxel_frame:
             return self._get_bdata(method)
 
-        bvals, gvecs_raw = self._get_bdata(method)
+        raw_bvals = get_value(method, 'PVM_DwEffBval')
+        raw_gvecs = get_value(method, 'PVM_DwGradVec')
+        if raw_bvals is not None and raw_gvecs is not None:
+            bvals, gvecs_raw = self._get_bdata(method)
+        else:
+            bvals = (
+                np.atleast_1d(np.asarray(raw_bvals, dtype=float))
+                if raw_bvals is not None else None
+            )
+            if raw_gvecs is not None:
+                arr = np.asarray(raw_gvecs, dtype=float)
+                if arr.ndim == 1:
+                    arr = arr.reshape(1, -1)
+                gvecs_raw = arr.T
+                norms = np.atleast_1d(np.linalg.norm(gvecs_raw, 2, axis=0))
+                norms[norms < 1e-15] = 1.0
+                gvecs_raw = gvecs_raw / np.expand_dims(norms, axis=0)
+            else:
+                gvecs_raw = None
+
         rid = reco_id if reco_id is not None else (self.avail_reco_id.get(scan_id) or [1])[0]
         params = self._parameters(scan_id, rid)
         visu_pars = params.get('visu_pars')
         reco = params.get('reco')
+        acqp = params.get('acqp')
 
-        # Build the logical (r, p, s) -> voxel transform S/P for sign alignment
-        # and PV5.1 fallback. ParaVision image axes run (-read, -phase, +slice)
-        # (FILE_FORMAT.md 12); RECO_transposition swaps (0, 1) when 1.
+        # Build the logical (r, p, s) -> voxel transform for sign alignment and
+        # PV5.1 fallback. ParaVision image axes run (-read, -phase, +slice)
+        # before transposition (FILE_FORMAT.md 12), and disk_reverse_slice_order
+        # flips the post-transposition slice axis (axis 2).
         transp = get_value(visu_pars, 'VisuCoreTransposition')
         if transp is None:
             transp = get_value(reco, 'RECO_transposition')
@@ -667,11 +787,35 @@ class BrukerLoader:
             t0 = int(transp_arr[min(pack_idx, len(transp_arr) - 1)])
         else:
             t0 = 0
+        ndim = int(get_value(visu_pars, 'VisuCoreDim') or get_value(acqp, 'ACQ_dim') or 2)
         rev = 'reverse' in str(get_value(visu_pars, 'VisuCoreDiskSliceOrder') or '').lower()
-        t_mat = np.diag([-1.0, -1.0, -1.0 if rev else 1.0])
-        if t0 == 1:
-            t_mat = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]) @ t_mat
-        ref_vox = t_mat @ gvecs_raw
+        perm = self._transposition_matrix(t0, ndim=ndim)
+        flip_z = np.diag([1.0, 1.0, -1.0 if rev else 1.0])
+        t_mat = flip_z @ perm @ np.diag([-1.0, -1.0, 1.0])
+
+        aff_bapi = None
+        try:
+            ds = self._study.get_scan(scan_id).get_dataset(rid)
+            aff_bapi = np.asarray(ds.affine_of_package(pack_idx), dtype=float)
+        except Exception:
+            aff_bapi = None
+
+        direct = str(get_value(method, 'PVM_DwDirectScale') or 'No').lower() == 'yes'
+        declared_pos = (
+            get_value(visu_pars, 'VisuSubjectPosition')
+            or get_value(acqp, 'ACQ_patient_pos')
+            or 'Head_Supine'
+        )
+        ref_vox = None
+        if gvecs_raw is not None:
+            if direct:
+                # PVM_DwGradVec is in physical magnet (x, y, z) coordinates
+                # (FILE_FORMAT.md 4.2); map magnet -> DICOM LPS before projecting
+                # through brukerapi's voxel -> DICOM LPS affine.
+                gvecs_pat = self._magnet_to_dicom_lps(declared_pos) @ gvecs_raw
+                ref_vox = self._reorient_bvecs(gvecs_pat, aff_bapi) if aff_bapi is not None else None
+            else:
+                ref_vox = t_mat @ gvecs_raw
 
         # Primary (PV6/PV7/PV360): project patient-frame DICOM LPS B-matrix
         # directly into voxel coordinates via brukerapi's LPS rotation R_bapi.
@@ -681,8 +825,8 @@ class BrukerLoader:
         bvecs = None
         if bpat is not None:
             try:
-                ds = self._study.get_scan(scan_id).get_dataset(rid)
-                aff_bapi = np.asarray(ds.affine_of_package(pack_idx), dtype=float)
+                if aff_bapi is None:
+                    raise ValueError('brukerapi LPS affine unavailable')
                 r_bapi = aff_bapi[:3, :3]
                 norms = np.linalg.norm(r_bapi, axis=0)
                 norms[norms == 0] = 1.0
@@ -690,6 +834,8 @@ class BrukerLoader:
                 bpat_arr = np.asarray(bpat, dtype=float).reshape(-1, 3, 3)
                 bvox = np.einsum('ij,njk,kl->nil', r_bapi.T, bpat_arr, r_bapi)
                 bvecs = self._bvecs_from_bmatrix(bvox, ref_vecs=ref_vox)
+                if bvals is None:
+                    bvals = np.trace(bpat_arr, axis1=1, axis2=2)
             except Exception as exc:
                 warnings.warn(f'Could not project patient B-matrix ({exc}); falling back.',
                               UserWarning)
@@ -701,19 +847,12 @@ class BrukerLoader:
                 bmat_arr = np.asarray(bmat, dtype=float).reshape(-1, 3, 3)
                 bvox = np.einsum('ij,njk,lk->nil', t_mat, bmat_arr, t_mat)
                 bvecs = self._bvecs_from_bmatrix(bvox, ref_vecs=ref_vox)
+                if bvals is None:
+                    bvals = np.trace(bmat_arr, axis1=1, axis2=2)
 
         # Minimal fallback when only PVM_DwGradVec is available.
         if bvecs is None:
-            direct = str(get_value(method, 'PVM_DwDirectScale') or 'No').lower() == 'yes'
-            if direct:
-                try:
-                    ds = self._study.get_scan(scan_id).get_dataset(rid)
-                    aff_bapi = np.asarray(ds.affine_of_package(pack_idx), dtype=float)
-                    bvecs = self._reorient_bvecs(gvecs_raw, aff_bapi)
-                except Exception:
-                    bvecs = gvecs_raw
-            else:
-                bvecs = ref_vox
+            bvecs = ref_vox if ref_vox is not None else gvecs_raw
 
         # Apply FSL radiological handedness based on the written NIfTI affine.
         try:
@@ -899,6 +1038,10 @@ class BrukerLoader:
                     te = json_obj['EchoTime']
                     if isinstance(te, list):
                         json_obj['EchoTime'] = te[idx]
+                    elif isinstance(te, (int, float)):
+                        # Uniform-TE multi-echo collapsed to a scalar by EchoTime
+                        # reference mapping; preserve the single scalar TE.
+                        json_obj['EchoTime'] = te
                     else:
                         raise InvalidApproach('SingleTE data')
             elif code == 'fm':
@@ -953,14 +1096,61 @@ class BrukerLoader:
         """Session date and start time, plus the scan end time when given a reco.
 
         The study date is read in whichever form ParaVision wrote it (see
-        ``tabular.parse_datetime``). The end time is ``VisuCreationDate`` on
-        PV6 and later; PV5.1 writes that equal to the acquisition start, so
-        there it is ``VisuAcqDate`` plus ``VisuAcqScanTime``. PV5.1 is told by
-        its date form (``HH:MM:SS D Mon YYYY`` -- no ``T``), as `brukerapi` does.
+        ``tabular.parse_datetime``), falling back to ``VisuStudyDate`` /
+        ``VisuAcqDate`` (and ``ACQ_time`` / ``ACQ_abs_time``) when the study
+        directory has no root ``subject`` file. The end time is
+        ``VisuCreationDate`` on PV6 and later; PV5.1 writes that equal to the
+        acquisition start, so there it is ``VisuAcqDate`` plus
+        ``VisuAcqScanTime``. PV5.1 is told by its date form
+        (``HH:MM:SS D Mon YYYY`` -- no ``T``), as `brukerapi` does.
         """
         import datetime as dt
         raw = self._subject_value('SUBJECT_date') or self._subject_value('SUBJECT_study_date')
         stamp = tabular.parse_datetime(raw)
+        if stamp is None and visu_pars is not None:
+            raw = get_value(visu_pars, 'VisuStudyDate') or get_value(visu_pars, 'VisuAcqDate')
+            stamp = tabular.parse_datetime(raw)
+        if stamp is None:
+            seen_scans = set()
+            for scan_id, recos in (self.avail_reco_id or {}).items():
+                seen_scans.add(scan_id)
+                try:
+                    vp = self._get_visu_pars(scan_id, recos[0])
+                except Exception:
+                    vp = None
+                cand = (
+                    get_value(vp, 'VisuStudyDate') or get_value(vp, 'VisuAcqDate')
+                    if vp is not None else None
+                )
+                if cand is None:
+                    try:
+                        acqp = self.get_acqp(scan_id)
+                    except Exception:
+                        acqp = None
+                    cand = (
+                        get_value(acqp, 'ACQ_time') or get_value(acqp, 'ACQ_abs_time')
+                        if acqp is not None else None
+                    )
+                stamp = tabular.parse_datetime(cand)
+                if stamp is not None:
+                    raw = cand
+                    break
+            if stamp is None and self._study is not None:
+                for scan_id in getattr(self._study, 'avail', ()):
+                    if scan_id in seen_scans:
+                        continue
+                    try:
+                        acqp = self.get_acqp(scan_id)
+                    except Exception:
+                        acqp = None
+                    cand = (
+                        get_value(acqp, 'ACQ_time') or get_value(acqp, 'ACQ_abs_time')
+                        if acqp is not None else None
+                    )
+                    stamp = tabular.parse_datetime(cand)
+                    if stamp is not None:
+                        raw = cand
+                        break
         if stamp is None:
             raise InvalidValueInField(ERROR_MESSAGES['NotIntegrated'])
         result = {'date': stamp.date(), 'start_time': stamp.time()}
