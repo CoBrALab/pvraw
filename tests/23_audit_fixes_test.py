@@ -2,12 +2,16 @@
 
 import zipfile
 
+import nibabel as nib
 import numpy as np
 import pytest
 
-from pvraw.api.analyzer.affine import _safe_float_array
+from pvraw.api.analyzer.affine import AffineAnalyzer, _safe_float_array
 from pvraw.api.data.study import _archive_root
+from pvraw.api.helper.base import normalized_axes
+from pvraw.app.tonifti.header import Header
 from pvraw.lib import reference, tabular
+from pvraw.lib.loader import BrukerLoader
 from pvraw.lib.utils import _excel_col, get_bids_ref_obj, meta_get_value
 
 
@@ -15,6 +19,23 @@ class _Params(dict):
     def get_parameter(self, key):
         val = self[key]
         return type('_Val', (), {'value': val, 'val_str': str(val), 'nested': val})()
+
+
+# --------------------------------------------------------------------------- #
+# Biped LPS -> RAS orientation fix
+# --------------------------------------------------------------------------- #
+
+def test_biped_affine_converts_dicom_lps_to_nifti_ras():
+    """Biped (primate/human) affines must convert DICOM LPS -> NIfTI RAS."""
+    aff_lps = np.array([
+        [1.0, 0.0, 0.0, 10.0],
+        [0.0, 1.0, 0.0, 20.0],
+        [0.0, 0.0, 1.0, 30.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    ras = AffineAnalyzer._correct_orientation(aff_lps, 'Head_Prone', 'Biped')
+    expected = np.diag([-1.0, -1.0, 1.0, 1.0]) @ aff_lps
+    assert np.allclose(ras, expected, atol=1e-6)
 
 
 # --------------------------------------------------------------------------- #
@@ -176,6 +197,47 @@ def test_get_bids_ref_obj_without_json_template_merges_modality_tables():
     row_fm = type('_Row', (), {'modality': 'fieldmap'})()
     ref_fm = get_bids_ref_obj(None, row_fm)
     assert 'EchoTime1' in ref_fm and 'EchoTime2' in ref_fm
+
+
+def test_dwi_bmatrix_projection_and_fsl_handedness():
+    theta = np.deg2rad(35.0)
+    R_bapi = np.array([
+        [np.cos(theta), -np.sin(theta), 0.0],
+        [np.sin(theta),  np.cos(theta), 0.0],
+        [0.0,            0.0,           1.0],
+    ])
+    v_vox = np.array([0.0, 1.0, 0.0])
+    v_pat = R_bapi @ v_vox
+    b_val = 1000.0
+    B_pat = b_val * np.outer(v_pat, v_pat)
+    B_vox = R_bapi.T @ B_pat @ R_bapi
+
+    bvecs = BrukerLoader._bvecs_from_bmatrix(np.array([np.zeros((3, 3)), B_vox]))
+    assert np.allclose(bvecs[:, 0], [0.0, 0.0, 0.0])
+    assert abs(float(np.dot(bvecs[:, 1], v_vox))) == pytest.approx(1.0, abs=1e-6)
+
+    v_in = np.array([[0.6], [0.8], [0.0]])
+    assert np.allclose(BrukerLoader._apply_fsl_handedness(v_in, np.eye(4)), [[-0.6], [0.8], [0.0]])
+    assert np.allclose(
+        BrukerLoader._apply_fsl_handedness(v_in, np.diag([-1.0, 1.0, 1.0, 1.0])),
+        [[0.6], [0.8], [0.0]],
+    )
+
+
+def test_3d_multipack_axes_and_header_guards():
+    assert normalized_axes(['spatial', 'spatial', 'spatial', 'slice'], (16, 16, 16, 3)) == (
+        ['spatial', 'spatial', 'spatial', 'slice'], [16, 16, 16, 3]
+    )
+
+    nii = nib.Nifti1Image(np.zeros((8, 8, 8), dtype=np.float32), np.eye(4))
+    info = type('_Info', (), {
+        'image': {'dim': 3, 'data_type': np.float32},
+        'slicepack': {'slice_order_scheme': 'Interlaced', 'num_slices_each_pack': [8]},
+        'cycle': {'num_cycles': 1, 'time_step': None, 'scan_time': 1000.0},
+    })()
+    hdr = Header(info, nii)
+    assert int(hdr.nifti1image.header['slice_code']) == 0
+    assert float(hdr.nifti1image.header['slice_duration']) == 0.0
 
 
 def test_legacy_corrupted_jcamp_offset_and_flat_archive(tmp_path):

@@ -197,8 +197,8 @@ def main():
                         continue
                     output_fname = f'{output}-{str(scan_id).zfill(2)}-{reco_id}-{scanname}'
                     try:
-                        study.save_as(scan_id, reco_id, output_fname, scale_mode=scale_mode)
-                        save_meta_files(study, args, scan_id, reco_id, output_fname)
+                        written = study.save_as(scan_id, reco_id, output_fname, scale_mode=scale_mode)
+                        save_meta_files(study, args, scan_id, reco_id, output_fname, written=written)
                         print(f'NifTi file is generated... [{output_fname}]')
                     except Exception as e:
                         report_conversion_error(scan_id, reco_id, e)
@@ -265,8 +265,8 @@ def main():
                             for reco_id in recos:
                                 output_fname = os.path.join(output_path, f'{filename}_reco-{str(reco_id).zfill(2)}')
                                 try:
-                                    study.save_as(scan_id, reco_id, output_fname, scale_mode=scale_mode)
-                                    save_meta_files(study, args, scan_id, reco_id, output_fname)
+                                    written = study.save_as(scan_id, reco_id, output_fname, scale_mode=scale_mode)
+                                    save_meta_files(study, args, scan_id, reco_id, output_fname, written=written)
                                 except Exception as e:
                                     report_conversion_error(scan_id, reco_id, e)
                     print(f'{raw} is converted...')

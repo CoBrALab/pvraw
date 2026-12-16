@@ -272,10 +272,18 @@ class AffineAnalyzer(BaseAnalyzer):
         mat, vec = helper.to_matvec(affine)
         affine = helper.from_matvec(rot @ mat, rot @ vec)
 
+        # brukerapi's affine is in DICOM LPS (+X=L, +Y=P, +Z=S). Convert to
+        # NIfTI RAS (+X=R, +Y=A, +Z=S) via diag(-1, -1, 1) (Rz(pi)).
+        lps_to_ras = np.diag([-1.0, -1.0, 1.0])
+        mat, vec = helper.to_matvec(affine)
+        affine = helper.from_matvec(lps_to_ras @ mat, lps_to_ras @ vec)
+
         if uses_quadruped_frame(subj_type):
-            # fixed-frame Primate -> Rodent axis convention change; independent
-            # of subject pose, hence applied after the pose rotation.
-            affine = helper.rotate_affine(affine, rad_x=-np.pi/2, rad_y=np.pi)
+            # Fixed-frame Primate RAS (+X=R, +Y=A/Ventral, +Z=S/Rostral) ->
+            # Rodent RAS (+X=R, +Y=Rostral, +Z=Dorsal): Rx(-pi/2).
+            # Algebraically Rx(-pi/2) @ diag(-1, -1, 1) == Ry(pi) @ Rx(-pi/2),
+            # keeping Quadruped output identical while fixing Biped to RAS.
+            affine = helper.rotate_affine(affine, rad_x=-np.pi / 2)
         return affine
 
     @staticmethod

@@ -88,7 +88,8 @@ class StudyToNifti(Study, BaseMethods):
         scanobj = self.get_scan(scan_id=scan_id, 
                                 reco_id=reco_id)
         return super().update_nifti1header(scanobj=scanobj,
-                                           nifti1image=nifti1image, 
+                                           nifti1image=nifti1image,
+                                           reco_id=reco_id,
                                            scale_mode=scale_mode)
 
     def get_nifti1image(self, 

@@ -30,21 +30,22 @@ class Diffusion(BaseHelper):
             self._warn("Failed to fetch 'bvals' and 'bvecs' information because the 'method' file is missing from 'analobj'.")
 
     def _set_params(self, method):
-        bvals = get_value(method, 'PVM_DwEffBval')
-        bvecs = get_value(method, 'PVM_DwGradVec')
-        if bvals is not None:
-            self.bvals = np.array([bvals]) if np.size(bvals) < 2 else np.array(bvals)
-        if bvecs is not None:
-            self.bvecs = self._L2_norm(np.asarray(bvecs).T)
+        if get_value(method, 'PVM_DwEffBval') is None and get_value(method, 'PVM_DwGradVec') is None:
+            return
+        from pvraw.lib.loader import BrukerLoader
 
-    @staticmethod
-    def _L2_norm(bvecs):
-        # Normalize bvecs
-        bvecs_axis = 0
-        bvecs_L2_norm = np.atleast_1d(np.linalg.norm(bvecs, 2, bvecs_axis))
-        bvecs_L2_norm[bvecs_L2_norm < 1e-15] = 1
-        bvecs = bvecs / np.expand_dims(bvecs_L2_norm, bvecs_axis)
-        return bvecs
+        if get_value(method, 'PVM_DwEffBval') is not None and get_value(method, 'PVM_DwGradVec') is not None:
+            self.bvals, self.bvecs = BrukerLoader._get_bdata(method)
+        else:
+            bvals = get_value(method, 'PVM_DwEffBval')
+            bvecs = get_value(method, 'PVM_DwGradVec')
+            if bvals is not None:
+                self.bvals = np.array([bvals]) if np.size(bvals) < 2 else np.array(bvals)
+            if bvecs is not None:
+                arr = np.asarray(bvecs, dtype=float).T
+                norms = np.atleast_1d(np.linalg.norm(arr, 2, axis=0))
+                norms[norms < 1e-15] = 1.0
+                self.bvecs = arr / np.expand_dims(norms, axis=0)
 
     def get_info(self):
         return {

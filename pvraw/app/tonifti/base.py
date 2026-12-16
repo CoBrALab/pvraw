@@ -171,10 +171,9 @@ class BaseMethods:
                             nifti1image: Nifti1Image, 
                             reco_id: int | None = None, 
                             scale_mode: Literal['header', 'apply'] | None = None):
-        if reco_id:
-            scanobj.set_scaninfo(reco_id)
+        scaninfo = scanobj.get_scaninfo(reco_id) if reco_id is not None else scanobj.info
         scale_mode = scale_mode or 'header'
-        return Header(scaninfo=scanobj.info, nifti1image=nifti1image, scale_mode=scale_mode).get()
+        return Header(scaninfo=scaninfo, nifti1image=nifti1image, scale_mode=scale_mode).get()
 
     @staticmethod
     def get_nifti1image(scanobj: Scan, 
@@ -202,7 +201,8 @@ class BaseMethods:
                                         subj_type=subj_type,
                                         subj_position=subj_position)
         return BaseMethods._assemble_nifti1image(scanobj, dataobj, affine, header_scale_mode,
-                                                 axis_labels=data_dict['axis_labels'])
+                                                 axis_labels=data_dict['axis_labels'],
+                                                 reco_id=reco_id)
         
     @staticmethod
     def _warn_if_complex(axis_labels):
@@ -230,7 +230,8 @@ class BaseMethods:
                               dataobj: NDArray,
                               affine: NDArray,
                               scale_mode: Literal['header', 'apply'] | None = None,
-                              axis_labels: list | None = None):
+                              axis_labels: list | None = None,
+                              reco_id: int | None = None):
         BaseMethods._warn_if_complex(axis_labels)
         echo_axis = axis_labels.index('echo') if (axis_labels and 'echo' in axis_labels) else None
         if not isinstance(dataobj, list) and echo_axis is not None and dataobj.shape[echo_axis] > 1:
@@ -246,21 +247,26 @@ class BaseMethods:
             niis = BaseMethods._assemble_msme(dataobj, affine)
             return [BaseMethods.update_nifti1header(nifti1image=nii,
                                                     scanobj=scanobj,
+                                                    reco_id=reco_id,
                                                     scale_mode=scale_mode) for nii in niis]
         if isinstance(affine, list):
-            # multi-slicepacks: one image per package, the data sliced per
-            # package (packages may differ in slice count) so no slices are
-            # dropped -- matching the BrukerLoader path.
-            counts = scanobj.info.slicepack['num_slices_each_pack']
-            niis = BaseMethods._assemble_ms(dataobj, affine, counts)
+            # multi-slicepacks: one image per package, using the target reco's
+            # own ScanInfo so a secondary reco never inherits reco 1's slice counts.
+            scaninfo = scanobj.get_scaninfo(reco_id) if reco_id is not None else scanobj.info
+            counts = scaninfo.slicepack['num_slices_each_pack']
+            pack_axis = (axis_labels.index('slice')
+                         if (axis_labels and 'slice' in axis_labels) else 2)
+            niis = BaseMethods._assemble_ms(dataobj, affine, counts, pack_axis=pack_axis)
             return [BaseMethods.update_nifti1header(nifti1image=nii,
                                                     scanobj=scanobj,
+                                                    reco_id=reco_id,
                                                     scale_mode=scale_mode) for nii in niis]
         # single image: collapse any frame axes (movie/IR/cycle/diffusion) to 4D
         dataobj = BaseMethods._flatten_frames(dataobj)
         nii = Nifti1Image(dataobj=dataobj, affine=affine)
         return BaseMethods.update_nifti1header(nifti1image=nii,
                                                scanobj=scanobj,
+                                               reco_id=reco_id,
                                                scale_mode=scale_mode)
 
     @staticmethod
@@ -275,17 +281,39 @@ class BaseMethods:
 
     @staticmethod
     def _assemble_msme(dataobj: NDArray, affine: NDArray):
-        affine = affine if isinstance(affine, list) else [affine for _ in range(len(dataobj))]
-        return [Nifti1Image(dataobj=dobj, affine=affine[i]) for i, dobj in enumerate(dataobj)]
+        if isinstance(affine, list):
+            if len(affine) == len(dataobj):
+                affines = affine
+            elif len(affine) == 1:
+                affines = [affine[0] for _ in range(len(dataobj))]
+            else:
+                affines = [affine[0] for _ in range(len(dataobj))]
+                warnings.warn(
+                    f'Multi-echo reconstruction has {len(dataobj)} echoes and '
+                    f'{len(affine)} slice packages; using first package affine for each echo.',
+                    UserWarning)
+        else:
+            affines = [affine for _ in range(len(dataobj))]
+        return [Nifti1Image(dataobj=dobj, affine=affines[i]) for i, dobj in enumerate(dataobj)]
 
     @staticmethod
-    def _assemble_ms(dataobj: NDArray, affine: NDArray, num_slices_each_pack: list):
-        """One image per slice package, sliced from the data with a cumulative
-        offset so packages of differing size (e.g. a 5/3/5 scout) keep all their
-        slices, rather than taking a single slice per affine."""
+    def _assemble_ms(dataobj: NDArray, affine: NDArray, num_slices_each_pack: list,
+                     pack_axis: int = 2):
+        """One image per slice package.
+
+        For 2D multi-pack stacks (``pack_axis == 2``), slices along k with a
+        cumulative offset so packages of differing size keep all their slices.
+        For 3D multi-pack stacks (``pack_axis > 2``, e.g. OrthoReformating),
+        each package is an entire 3D volume indexed along ``pack_axis``.
+        """
         niis = []
         for i, aff in enumerate(affine):
-            start = sum(num_slices_each_pack[:i])
-            end = start + num_slices_each_pack[i]
-            niis.append(Nifti1Image(dataobj=dataobj[:, :, start:end, ...], affine=aff))
+            if pack_axis > 2 and pack_axis < dataobj.ndim:
+                chunk = np.take(dataobj, i, axis=pack_axis)
+            else:
+                start = sum(num_slices_each_pack[:i])
+                end = start + num_slices_each_pack[i]
+                chunk = dataobj[:, :, start:end, ...]
+            chunk = BaseMethods._flatten_frames(chunk)
+            niis.append(Nifti1Image(dataobj=chunk, affine=aff))
         return niis
