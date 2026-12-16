@@ -180,14 +180,34 @@ def main():
                 output = os.path.basename(os.path.normpath(path))
             # -s and -r each take a list. Without -s the study is converted whole, and
             # -r is not read: one reco id means nothing across scans that do not share it.
-            for scan_id in (args.scanid or list(study.avail_reco_id)):
-                if scan_id not in study.avail_reco_id:
+            all_scans = sorted(set(study.avail_reco_id) | set(study.avail_scan_id))
+            for scan_id in (args.scanid or all_scans):
+                if scan_id not in all_scans:
                     print(f'No ScanID:{scan_id} in this study, available are '
-                          f'{list(study.avail_reco_id)}; skipping.')
+                          f'{all_scans}; skipping.')
                     continue
-                avail = study.avail_reco_id[scan_id]
+                avail = study.avail_reco_id.get(scan_id) or []
                 scanname = str(get_value(study.get_acqp(scan_id), 'ACQ_scan_name'))
                 scanname = scanname.replace(' ', '-')
+                if study.is_mrs(scan_id):
+                    sources = study.get_mrs_sources(scan_id)
+                    if sources['primary'] is None:
+                        print(f'Skipped (no loadable MRS data): ScanID:{scan_id}')
+                        continue
+                    rid = sources['reco_id'] or (avail[0] if avail else 1)
+                    output_fname = f'{output}-{str(scan_id).zfill(2)}-{rid}-{scanname}'
+                    try:
+                        study.save_mrs(scan_id, output_fname, reco_id=rid)
+                        print(f'NIfTI-MRS file is generated... [{output_fname}]')
+                        if sources['reference'] is not None:
+                            ref_fname = f'{output_fname}_mrsref'
+                            study.save_mrs(scan_id, ref_fname, reco_id=rid, is_ref=True)
+                            print(f'NIfTI-MRS reference is generated... [{ref_fname}]')
+                    except Exception as e:
+                        report_conversion_error(scan_id, rid, e)
+                    continue
+                if not avail:
+                    continue
                 if ignore_localizer and is_localizer(study, scan_id, avail[0]):
                     print(f'Identified a localizer, the file will not be converted: ScanID:{scan_id!s}')
                     continue
@@ -302,7 +322,7 @@ def main():
 
         Headers = ['RawData', 'SubjID', 'SessID', 'ScanID', 'RecoID', 'DataType',
                    'task', 'acq', 'ce', 'rec', 'dir', 'run', 'inv', 'flip', 'mt', 'part',
-                   'modality', 'b0group', 'Start', 'End']
+                   'nuc', 'voi', 'modality', 'b0group', 'Start', 'End']
         df = pd.DataFrame(columns=Headers)
 
         # if the path directly contains scan files for one participant
@@ -341,7 +361,43 @@ def main():
                 # make sess_id bids appropriate
                 sess_id = cleanSessionID(sess_id)
 
-                for scan_id, recos in dset.avail_reco_id.items():
+                all_scan_ids = sorted(set(dset.avail_scan_id) | set(dset.avail_reco_id))
+                for scan_id in all_scan_ids:
+                    recos = dset.avail_reco_id.get(scan_id) or []
+                    if dset.is_mrs(scan_id):
+                        from ..lib import mrs as _mrs
+
+                        method_obj = dset.get_method(scan_id)
+                        acqp_obj = dset.get_acqp(scan_id)
+                        # Prefer per-reco fid_proc.64 when present; otherwise emit one
+                        # scan-level entry (pv2tsdata / fid / ser / rawdata.job0) so
+                        # multi-reco 2dseq folders do not duplicate the raw FID.
+                        mrs_entries = []
+                        for _rid in recos:
+                            _src = dset.get_mrs_sources(scan_id, reco_id=_rid)
+                            if _src['source_type'] == 'fid_proc':
+                                mrs_entries.append((_rid, _src))
+                        if not mrs_entries:
+                            _src = dset.get_mrs_sources(scan_id)
+                            if _src['primary'] is not None:
+                                mrs_entries.append((_src['reco_id'] or (recos[0] if recos else 1), _src))
+                        for _rid, _src in mrs_entries:
+                            vp = dset.get_visu_pars(scan_id, _rid) if _rid in recos else None
+                            suffix = _mrs.classify_mrs(method_obj, acqp_obj, vp, is_ref=False)
+                            nuc = _mrs.nucleus_label(method_obj, acqp_obj, vp)
+                            base_row = dict(zip(Headers, [rawdata, subj_id, sess_id, scan_id, _rid, 'mrs']))
+                            if nuc.upper() != '1H':
+                                base_row['nuc'] = nuc
+                            main_row = dict(base_row, modality=suffix)
+                            df = pd.concat([df, pd.DataFrame([main_row])], ignore_index=True)
+                            if _src['reference'] is not None:
+                                ref_row = dict(base_row, modality='mrsref')
+                                df = pd.concat([df, pd.DataFrame([ref_row])], ignore_index=True)
+                            m_str = scanMethod(dset, scan_id) or suffix
+                            claims.setdefault((subj_id, sess_id, 'mrs', m_str, None), set()).add(rawdata)
+                        continue
+                    if not recos:
+                        continue
                     method = scanMethod(dset, scan_id)
                     if method is None:
                         # Reconstruction data with no method file (e.g. an
@@ -565,6 +621,7 @@ def main():
         participant_rows = []
         session_rows = {}        # subject label -> [session row, ...]
         scan_rows = {}           # (subject label, session label or None) -> [row, ...]
+        mrs_links = {}           # (rawdata, scan_id, reco_id, subject, session) -> {'main': [...], 'ref': [...]}
 
         print('Inspect input BIDS datasheet...')
 
@@ -653,6 +710,16 @@ def main():
                                 recordScanRows(
                                     scan_rows, root_path, dset, row, include_session,
                                     written)
+                                if written and str(row.DataType).lower() == 'mrs':
+                                    sess_lbl = (f'ses-{row.SessID}'
+                                                if (include_session and pd.notnull(row.SessID))
+                                                else None)
+                                    m_key = (rawdata, int(row.ScanID),
+                                             int(row.RecoID) if pd.notnull(row.RecoID) else 1,
+                                             subj_code, sess_lbl)
+                                    bucket = mrs_links.setdefault(m_key, {'main': [], 'ref': []})
+                                    role = 'ref' if str(row.modality) == 'mrsref' else 'main'
+                                    bucket[role].extend(written)
                                 if written:
                                     converted_any = True
                             except Exception as e:
@@ -679,6 +746,7 @@ def main():
                 pass
 
         writeFieldmapLinks(root_path, scan_rows)
+        writeMrsReferenceLinks(root_path, mrs_links)
         writeParticipantTables(root_path, participant_rows, session_rows, scan_rows)
     else:
         parser.print_help()
@@ -1239,6 +1307,25 @@ def writeFieldmapLinks(root_path, scan_rows):
                 _patchSidecar(directory, target, {'B0FieldSource': identifier})
 
 
+def writeMrsReferenceLinks(root_path, mrs_links):
+    """Link companion ``_mrsref`` files into main MRS sidecars via ``ReferenceSignal``."""
+    for (_, _, _, subject, session), bucket in mrs_links.items():
+        refs = bucket.get('ref') or []
+        mains = bucket.get('main') or []
+        if not refs or not mains:
+            continue
+        directory = os.path.join(root_path, subject, session) if session \
+            else os.path.join(root_path, subject)
+        ref_uris = [
+            f"bids::{os.path.relpath(p, root_path).replace(os.sep, '/')}"
+            for p in refs
+        ]
+        val = ref_uris[0] if len(ref_uris) == 1 else ref_uris
+        for main_path in mains:
+            rel = os.path.relpath(main_path, directory).replace(os.sep, '/')
+            _patchSidecar(directory, rel, {'ReferenceSignal': val})
+
+
 def _patchSidecar(directory, nifti_relpath, fields):
     """Merge `fields` into the sidecar of `nifti_relpath`, if it has one."""
     import json
@@ -1335,7 +1422,8 @@ def completeFieldsCreateFolders (df, filtered_dset, dset, multi_session, root_pa
         for col, ent in (('task', 'task'), ('acq', 'acquisition'), ('ce', 'ceagent'),
                          ('rec', 'reconstruction'), ('dir', 'direction'),
                          ('inv', 'inversion'), ('flip', 'flip'),
-                         ('mt', 'mtransfer'), ('part', 'part')):
+                         ('mt', 'mtransfer'), ('part', 'part'),
+                         ('nuc', 'nucleus'), ('voi', 'volume')):
             if hasattr(row, col):
                 val = getattr(row, col)
                 if pd.notnull(val):

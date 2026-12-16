@@ -474,6 +474,20 @@ COMPUTED_AT_WRITE = {
     'LabelingDistance': 'lib/asl.sidecar_fields, CASL_LabelSliceOffset / PVM_CaslLabelSliceOffset (mm)',
     'LabelingPulseAverageGradient': 'lib/asl.sidecar_fields, CASL_LabelGradient / PVM_CaslLabelGradient (mT/m)',
     'CASLType': 'lib/asl.sidecar_fields, CASL_LabelCoil / PVM_CaslLabelCoil',
+    # MRS fields computed by lib/mrs.build_mrs_metadata (and bids_convert for ReferenceSignal)
+    'ResonantNucleus': 'lib/mrs.build_mrs_metadata, VisuMrsResonantNuclei / PVM_Nucleus1',
+    'SpectrometerFrequency': 'lib/mrs.build_mrs_metadata, VisuMrsTransmitterFreq / SFO1 / BF1 (MHz)',
+    'SpectralWidth': 'lib/mrs.build_mrs_metadata, VisuMrsSpectralWidth / PVM_SpecSWH / SW_h (Hz)',
+    'NumberOfSpectralPoints': 'lib/mrs.build_mrs_metadata, spectral length N of the written NIfTI-MRS FID',
+    'NumberOfTransients': 'lib/mrs.build_mrs_metadata, PVM_NAverages / PVM_RefScanNA / NA',
+    'OuterVolumeSuppression': 'lib/mrs.build_mrs_metadata, PVM_OvsOnOff == On',
+    'ChemicalShiftReference': 'lib/mrs.build_mrs_metadata, VisuMrsChemicalShiftReference (ppm)',
+    'ChemicalShiftOffset': 'lib/mrs.build_mrs_metadata, PVM_SpecOffsetppm (ppm)',
+    'MatrixSize': 'lib/mrs.build_mrs_metadata, spatial grid [nx, ny, nz] matching NIfTI dim[1:4]',
+    'VolumeAffineMatrix': 'lib/mrs.build_mrs_metadata, 4x4 RAS affine of the MRSI grid',
+    'EncodingTechnique': 'lib/mrs.build_mrs_metadata, Cartesian or EPSI from the MRS method',
+    'ReferenceSignal': 'bids_convert MRS post-pass, BIDS URI pointing to companion _mrsref',
+    'MixingTime': 'lib/mrs.build_mrs_metadata, StTM / PVM_MixingTime / TM (ms -> s) for STEAM MRS',
 }
 
 #: Fields with a real Bruker source that is deliberately still not wired up, and why.
@@ -483,6 +497,11 @@ COMPUTED_AT_WRITE = {
 #: emitting nothing: it is wrong data wearing the right key. Each entry says what
 #: would settle it.
 UNMAPPED_WITH_SOURCE = {
+    'AnatomicalImage': 'session-level BIDS URI linking an MRS voxel to a planning anatomical '
+                       'MRI; ParaVision does not write a DICOM referenced-series UID linking '
+                       'the localizer/anatomical scan to the spectroscopy voxel',
+    'ReceiveGain': 'RG / ACQ_jobs[0][4] records Bruker linear receiver gain, not dB as '
+                   'BIDS-MRS requires (conversion offset depends on receiver hardware)',
     'LabelingOrientation': 'CASL_Vec / CASL_GeoCub; scanner-frame vector needs patient-frame '
                            'verification on an oblique CASL scan before emitting',
     'LabelingPulseAverageB1': 'CASL_RFPulAmpl / PVM_CaslRFPulAmpl; pulse-amplitude column '
@@ -550,8 +569,12 @@ NO_BRUKER_SOURCE = {
     'VascularCrushingVENC': 'ParaVision FAIR/CASL has no vascular crushing module',
     'NumberOfVolumesDiscardedByUser': 'post-hoc by definition; nothing on the scanner knows',
     'NegativeContrast': 'no parameter',
-    'MixingTime': 'StTM exists but is STEAM single-voxel MRS; BIDS requires MixingTime for '
-                  'the TB1EPI suffix, which Bruker has no equivalent of',
+    'EchoAcquisition': 'half-echo vs full-echo MRS acquisition mode has no standard ParaVision parameter',
+    'EditCondition': 'J-difference / MEGA-PRESS spectral editing metadata not written by stock ParaVision methods',
+    'EditPulse': 'as EditCondition',
+    'EditTarget': 'as EditCondition',
+    'PulseSequencePulses': 'per-pulse RF waveform list has no uniform ParaVision schema across MRS methods',
+    'PulseSequenceTiming': 'per-pulse RF event timing array has no uniform ParaVision schema across MRS methods',
     'MultipartID': 'a curator-chosen grouping key',
     'BodyPart': 'zero hits; DICOM (0018,0015) is not exported',
     'BodyPartDetails': 'as BodyPart',

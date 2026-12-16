@@ -305,7 +305,15 @@ def test_predict_fieldmap_names_no_single_suffix():
 
 
 def test_predict_unrecognised_method_predicts_nothing():
-    assert _predict('Bruker:SINGLEPULSE') is None
+    assert _predict('User:UnrecognisedMethod') is None
+
+
+def test_predict_mrs_methods():
+    assert _predict('Bruker:PRESS') == {'datatype': 'mrs', 'suffix': 'svs'}
+    assert _predict('Bruker:STEAM') == {'datatype': 'mrs', 'suffix': 'svs'}
+    assert _predict('Bruker:CSI') == {'datatype': 'mrs', 'suffix': 'mrsi'}
+    assert _predict('Bruker:SINGLEPULSE') == {'datatype': 'mrs', 'suffix': 'unloc'}
+    assert _predict('Bruker:NSPECT') == {'datatype': 'mrs', 'suffix': 'unloc'}
 
 
 def test_predict_derived_stack_only_when_it_is_a_map():
@@ -322,7 +330,7 @@ def test_predict_derived_stack_only_when_it_is_a_map():
 # --------------------------------------------------------------------------- #
 
 #: Rule groups covering the datatypes this converter emits.
-_VERDICT_GROUPS = ('mri', 'anat', 'func', 'dwi', 'fmap', 'asl', 'qmri', 'entity_rules')
+_VERDICT_GROUPS = ('mri', 'anat', 'func', 'dwi', 'fmap', 'asl', 'qmri', 'mrs', 'entity_rules')
 
 
 def _schema_sidecar_fields():
