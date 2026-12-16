@@ -186,7 +186,7 @@ def main():
                     continue
                 avail = study.avail_reco_id[scan_id]
                 scanname = str(get_value(study.get_acqp(scan_id), 'ACQ_scan_name'))
-                scanname = scanname.replace(' ','-')
+                scanname = scanname.replace(' ', '-')
                 if ignore_localizer and is_localizer(study, scan_id, avail[0]):
                     print(f'Identified a localizer, the file will not be converted: ScanID:{scan_id!s}')
                     continue
@@ -300,8 +300,8 @@ def main():
         output = f'{ds_fname}.{ds_format}' 
 
         Headers = ['RawData', 'SubjID', 'SessID', 'ScanID', 'RecoID', 'DataType',
-                   'task', 'acq', 'ce', 'rec', 'dir', 'run', 'inv', 'flip', 'mt', 'part', 'modality',
-                   'b0group', 'Start', 'End']
+                   'task', 'acq', 'ce', 'rec', 'dir', 'run', 'inv', 'flip', 'mt', 'part',
+                   'modality', 'b0group', 'Start', 'End']
         df = pd.DataFrame(columns=Headers)
 
         # if the path directly contains scan files for one participant
@@ -348,97 +348,151 @@ def main():
                         # it rather than fail on the method lookup below.
                         warnings.warn(f'ScanID:[{scan_id}] has no method file; skipping.')
                         continue
-                    for reco_id in recos:
-                        visu_pars = dset.get_visu_pars(scan_id, reco_id)
-                        if (dset._get_dim_info(visu_pars)[1] == 'spatial_only'
-                                and not is_localizer(dset, scan_id, reco_id)):
-                            datatype = assignDataType(method)
+                    # For FieldMap scans, check across all recos of the scan whether
+                    # both a Hz B0 map and a companion magnitude image exist. BIDS Case 3
+                    # (_fieldmap) requires a matching _magnitude file; PV6/7/360 MAPSHIM
+                    # scans that only write a standalone Hz reco are routed to 'etc'
+                    # (sourcedata/) rather than failing FIELDMAP_WITHOUT_MAGNITUDE_FILE.
+                    scan_fmap_has_hz = False
+                    scan_fmap_has_mag = False
+                    if assignDataType(method) == 'fmap':
+                        from ..lib import bids as _bids_scan
 
-                            # A derived reconstruction is a STACK, not an image: an
-                            # ISA fit writes five volumes and a DTI reconstruction
-                            # twenty-two, each index meaning something different.
-                            # Converting one whole is what produced the old invalid
-                            # output (a single-frame "MESE" with no echo-/EchoTime, a
-                            # "dwi" whose bval/bvec length did not match the volumes).
-                            #
-                            # An ISA fit does contain one volume BIDS has a suffix
-                            # for -- the relaxation time -- so it is named here and
-                            # the converter extracts it. Everything else derived
-                            # stays 'etc' and is routed out of the validated tree.
-                            derived_map = None
+                        for _rid in recos:
+                            _vp = dset.get_visu_pars(scan_id, _rid)
+                            _fg = dset.get_frame_groups(scan_id, _rid)
+                            _sfxs = [m for m, _, _ in _bids_scan.fieldmap_plan(_vp, _fg)]
+                            if 'fieldmap' in _sfxs:
+                                scan_fmap_has_hz = True
+                            if any(s.startswith('magnitude') for s in _sfxs):
+                                scan_fmap_has_mag = True
+
+                    for reco_id in recos:
+                        dataset = dset.study.get_scan(scan_id).get_dataset(reco_id)
+                        visu_pars = dset.get_visu_pars(scan_id, reco_id)
+                        if (dset._get_dim_info(visu_pars, dataset=dataset)[1] == 'spatial_only'
+                                and not is_localizer(dset, scan_id, reco_id)):
+                            from ..lib import bids as _bids
+
                             groups = dset.get_frame_groups(scan_id, reco_id)
-                            if derived.is_derived(groups):
-                                found = derived.isa_map(visu_pars)
+                            derived_map = None
+                            dti_map_list = []
+
+                            # Guard non-MRI modalities (PV360 PET/CT) so they are
+                            # never misclassified as MRI while BIDS pet/ is deferred.
+                            if _bids.is_non_mri_modality(visu_pars):
+                                mod_id = get_value(visu_pars, 'VisuInstanceModality')
+                                datatype = 'etc'
+                                warnings.warn(
+                                    f'ScanID:[{scan_id}] RecoID:[{reco_id}] has '
+                                    f'VisuInstanceModality={mod_id!r} (non-MRI); '
+                                    'PET/CT BIDS conversion is deferred and scan is marked as "etc".')
+                            elif derived.is_derived(groups):
+                                found = derived.isa_map(visu_pars, method=dset.get_method(scan_id))
+                                dti_map_list = derived.dti_maps(visu_pars) if not found else []
                                 if found:
                                     _, derived_map, _ = found
                                     datatype = 'anat'
+                                elif dti_map_list:
+                                    datatype = 'dwi'
                                 else:
                                     datatype = 'etc'
                                     warnings.warn(
                                         f'ScanID:[{scan_id}] RecoID:[{reco_id}] is a derived '
                                         'reconstruction with no single BIDS suffix (tensor or '
                                         'unrecognised fit); it goes to derivatives/.')
-
-                            # ASL / perfusion (FAIR, (p)CASL, PASL, ...) is
-                            # neither BOLD nor anatomical; it belongs in BIDS
-                            # perf/asl, which is not emitted here. Leave it
-                            # unclassified rather than mislabel it.
-                            # ASL is neither BOLD nor anatomical. Keyed off the
-                            # method name only, and checked before the epi->func
-                            # branch, because FAIR_EPI and CASL_EPI both contain
-                            # 'epi' and FAIR_RARE reads as 'rare'.
-                            elif asl.labeling_type(method):
-                                datatype = 'perf'
-
-                            # A BOLD time-series needs >1 volume; a single-
-                            # repetition EPI is not bold (BIDS BOLD_NOT_4D).
-                            # Leave it unclassified so the user can decide.
-                            elif datatype == 'func' and numRepetitions(dset, scan_id) <= 1:
+                            elif derived.is_derived_registered(visu_pars):
                                 datatype = 'etc'
-                                warnings.warn(f'ScanID:[{scan_id}] is a single-volume EPI '
-                                              '(PVM_NRepetitions<=1), not a BOLD time-series. '
-                                              'Marked as "etc"; set DataType/modality in the '
-                                              'datasheet to convert it.')
+                                warnings.warn(
+                                    f'ScanID:[{scan_id}] RecoID:[{reco_id}] is a '
+                                    'DERIVED_REGISTERED reconstruction (e.g. OrthoReformating); '
+                                    'routed to derivatives/.')
+                            elif asl.labeling_type(method):
+                                if asl.is_paired_asl(method, dset.get_method(scan_id), visu_pars):
+                                    datatype = 'perf'
+                                else:
+                                    datatype = 'etc'
+                                    warnings.warn(
+                                        f'ScanID:[{scan_id}] RecoID:[{reco_id}] is single-mode '
+                                        'ASL without control/label pairs; marked as "etc".')
+                            else:
+                                datatype = assignDataType(method)
+                                if datatype == 'func' and numRepetitions(dset, scan_id) <= 1:
+                                    datatype = 'etc'
+                                    warnings.warn(f'ScanID:[{scan_id}] is a single-volume EPI '
+                                                  '(PVM_NRepetitions<=1), not a BOLD time-series. '
+                                                  'Marked as "etc"; set DataType/modality in the '
+                                                  'datasheet to convert it.')
+                                elif datatype == 'anat' and re.search('rarevtr', method, re.IGNORECASE) \
+                                        and any(name == 'movie' and size > 1 for name, size in groups):
+                                    datatype = 'etc'
+                                    warnings.warn(
+                                        f'ScanID:[{scan_id}] RecoID:[{reco_id}] is a variable-TR '
+                                        'RAREVTR stack; marked as "etc" rather than T2w.')
+                                elif datatype == 'fmap' and scan_fmap_has_hz and not scan_fmap_has_mag:
+                                    datatype = 'etc'
+                                    warnings.warn(
+                                        f'ScanID:[{scan_id}] RecoID:[{reco_id}] is a B0 fieldmap '
+                                        'without a companion magnitude reconstruction; BIDS requires '
+                                        'a matching _magnitude file (FIELDMAP_WITHOUT_MAGNITUDE_FILE), '
+                                        'so it is marked as "etc" (sourcedata/).')
 
                             item = dict(zip(Headers, [rawdata, subj_id, sess_id, scan_id, reco_id, datatype]))
 
-                            # BIDS requires a task- entity and TaskName for func;
-                            # prefill from the Bruker protocol name (user-editable)
-                            # so func output validates by default.
                             if datatype == 'func':
                                 item['task'] = bidsTaskLabel(visu_pars)
                             claims.setdefault((subj_id, sess_id, datatype, method, item.get('task')),
                                               set()).add(rawdata)
 
+                            rows_to_add = []
                             if datatype == 'fmap':
-                                for m, s, e in [['fieldmap', 0, 1], ['magnitude', 1, 2]]:
-                                    item['modality'] = m
-                                    item['Start'] = s
-                                    item['End'] = e
-                                    df = pd.concat([df, pd.DataFrame([item])], ignore_index=True)
+                                for m, s, e in _bids.fieldmap_plan(
+                                    visu_pars, groups, has_hz_sibling=scan_fmap_has_hz
+                                ):
+                                    row_item = dict(item)
+                                    row_item['modality'] = m
+                                    row_item['Start'] = s
+                                    row_item['End'] = e
+                                    rows_to_add.append(row_item)
                             elif datatype == 'perf':
                                 item['modality'] = 'asl'
-                                df = pd.concat([df, pd.DataFrame([item])], ignore_index=True)
+                                rows_to_add.append(item)
+                            elif dti_map_list:
+                                for _, suffix in dti_map_list:
+                                    row_item = dict(item)
+                                    row_item['modality'] = suffix
+                                    rows_to_add.append(row_item)
                             elif datatype == 'dwi':
                                 item['modality'] = 'dwi'
-                                df = pd.concat([df, pd.DataFrame([item])], ignore_index=True)
+                                rows_to_add.append(item)
                             elif derived_map:
-                                # Checked before the MSME branch: an ISA T2 map is
-                                # usually fitted FROM an MSME scan, so matching on the
-                                # method would relabel the map as MESE/T2w.
                                 item['modality'] = derived_map
-                                df = pd.concat([df, pd.DataFrame([item])], ignore_index=True)
-                            elif datatype == 'anat' and re.search('MSME', method, re.IGNORECASE):
-                                # MSME is multi-slice multi-echo, but only a
-                                # genuinely multi-echo reconstruction is a BIDS
-                                # MESE (which requires an echo- entity). A
-                                # single-echo MSME is just a T2-weighted image.
+                                rows_to_add.append(item)
+                            elif datatype == 'anat' and re.search('MGE', method, re.IGNORECASE):
+                                item['modality'] = ('MEGRE'
+                                                    if dset.is_multi_echo(scan_id, reco_id)
+                                                    else 'T2starw')
+                                rows_to_add.append(item)
+                            elif datatype == 'anat' and re.search('MSME|RAREVTR', method, re.IGNORECASE):
                                 item['modality'] = ('MESE'
                                                     if dset.is_multi_echo(scan_id, reco_id)
                                                     else 'T2w')
-                                df = pd.concat([df, pd.DataFrame([item])], ignore_index=True)
+                                rows_to_add.append(item)
                             else:
-                                df = pd.concat([df, pd.DataFrame([item])], ignore_index=True)
+                                rows_to_add.append(item)
+
+                            # Auto-populate BIDS part- entity (and split FG_COMPLEX into
+                            # part-real / part-imag rows) when allowed by the BIDS schema.
+                            parts = _bids.complex_parts(visu_pars, groups) if datatype != 'etc' else []
+                            for row_item in rows_to_add:
+                                mod_sfx = row_item.get('modality') or _bids.default_suffix(datatype, method)
+                                if parts and mod_sfx and _bids.entity_allowed(datatype, mod_sfx, 'part'):
+                                    for p_label in parts:
+                                        p_row = dict(row_item)
+                                        p_row['part'] = p_label
+                                        df = pd.concat([df, pd.DataFrame([p_row])], ignore_index=True)
+                                else:
+                                    df = pd.concat([df, pd.DataFrame([row_item])], ignore_index=True)
         warnSessionCollisions(claims, study_dates)
         # -f is restricted to csv/tsv by argparse, and the extension branch above only
         # ever sets one of the two, so there is no third case to reject here.
@@ -529,11 +583,13 @@ def main():
                     rawdata = dset.path
                     filtered_dset = df[df['RawData'].isin([rawdata])].reset_index()
 
-                    # add Filename and Dir columns (object dtype to hold path strings)
+                    # add Filename, Dir, and Entities columns (object dtype)
                     filtered_dset['FileName'] = pd.Series([None] * len(filtered_dset),
                                                           index=filtered_dset.index, dtype=object)
                     filtered_dset['Dir'] = pd.Series([None] * len(filtered_dset),
                                                      index=filtered_dset.index, dtype=object)
+                    filtered_dset['Entities'] = pd.Series([None] * len(filtered_dset),
+                                                          index=filtered_dset.index, dtype=object)
 
                     if len(filtered_dset):
                         subj_id = next(iter(set(filtered_dset['SubjID'])))
@@ -542,6 +598,7 @@ def main():
                         filtered_dset = completeFieldsCreateFolders(df, filtered_dset, dset, include_session, root_path, subj_code)
 
                         list_tested_fn = []
+                        converted_any = False
                         # Converting data according to the updated sheet
                         print(f'Converting {dname}...')
 
@@ -559,52 +616,73 @@ def main():
                                 continue
                             temp_fname = f'{row.FileName}_{row.modality}'
                             if temp_fname not in list_tested_fn:
-                                try:
-                                    # filter the DataFrame that has same filename (updated without run)
-                                    fn_filter = filtered_dset.loc[:, 'FileName'].isin([row.FileName])
-                                    fn_df = filtered_dset[fn_filter].reset_index(drop=True)
+                                list_tested_fn.append(temp_fname)
+                                # filter the DataFrame that has same filename (updated without run)
+                                fn_filter = filtered_dset.loc[:, 'FileName'].isin([row.FileName])
+                                fn_df = filtered_dset[fn_filter].reset_index(drop=True)
 
-                                    # filter specific modality from above DataFrame
-                                    md_filter = fn_df.loc[:, 'modality'].isin([row.modality])
-                                    md_df = fn_df[md_filter].reset_index(drop=True)
+                                # filter specific modality from above DataFrame
+                                md_filter = fn_df.loc[:, 'modality'].isin([row.modality])
+                                md_df = fn_df[md_filter].reset_index(drop=True)
 
-                                    if len(md_df) > 1:
-                                        conflict_tested = []
-                                        for j, sub_row in md_df.iterrows():
+                                conflict_tested = []
+                                from ..lib import bids as _bids_mod
+                                for j, sub_row in md_df.iterrows():
+                                    claim_key = None
+                                    try:
+                                        row_entities = dict(sub_row.Entities) if isinstance(sub_row.Entities, dict) else None
+                                        if len(md_df) > 1:
                                             if pd.isnull(sub_row.run):
-                                                fname = f'{sub_row.FileName}_run-{str(j+1).zfill(2)}'
+                                                run_val = str(j + 1).zfill(2)
                                             else:
-                                                _ = bids_validation(df, i, 'run', sub_row.run, 3, dtype=int)
-                                                fname = f'{sub_row.FileName}_run-{str(sub_row.run).zfill(2)}' # [20210822] format error
-                                            if fname in conflict_tested:
-                                                raise ValueConflictInField(f'ScanID:[{sub_row.ScanID}] Conflict error. '
-                                                                           'The [run] index value must be unique '
-                                                                           'among the scans with the same modality.')
-                                            else:
-                                                conflict_tested.append(fname)
-                                            claimOutput(claimed, os.path.join(sub_row.Dir, f'{fname}_{sub_row.modality}'), rawdata)
-                                            recordScanRows(
-                                                scan_rows, root_path, dset, sub_row, include_session,
-                                                build_bids_json(dset, sub_row, fname, json_fname,
-                                                                scale_mode=scale_mode))
-                                    else:
-                                        fname = f'{row.FileName}'
-                                        claimOutput(claimed, os.path.join(row.Dir, f'{fname}_{row.modality}'), rawdata)
+                                                bids_validation(df, int(sub_row['index']) if 'index' in sub_row else i,
+                                                                'run', sub_row.run, 3, dtype=int)
+                                                run_val = str(int(sub_row.run)).zfill(2)
+                                            if row_entities is not None:
+                                                row_entities['run'] = run_val
+                                            fname = f'{sub_row.FileName}_run-{run_val}'
+                                        elif pd.notnull(sub_row.run):
+                                            bids_validation(df, int(sub_row['index']) if 'index' in sub_row else i,
+                                                            'run', sub_row.run, 3, dtype=int)
+                                            run_val = str(int(sub_row.run)).zfill(2)
+                                            if row_entities is not None:
+                                                row_entities['run'] = run_val
+                                            fname = f'{sub_row.FileName}_run-{run_val}'
+                                        else:
+                                            fname = f'{sub_row.FileName}'
+
+                                        stem_preview = (_bids_mod.build_stem(row_entities, str(sub_row.modality))
+                                                        if row_entities is not None
+                                                        else f'{fname}_{sub_row.modality}')
+                                        if stem_preview in conflict_tested:
+                                            raise ValueConflictInField(
+                                                f'ScanID:[{sub_row.ScanID}] Conflict error. '
+                                                'The [run] index value must be unique '
+                                                'among the scans with the same modality.')
+                                        conflict_tested.append(stem_preview)
+
+                                        claim_key = os.path.join(sub_row.Dir, stem_preview)
+                                        claimOutput(claimed, claim_key, rawdata)
+                                        written = build_bids_json(
+                                            dset, sub_row, fname, json_fname,
+                                            scale_mode=scale_mode, entities=row_entities)
                                         recordScanRows(
-                                            scan_rows, root_path, dset, row, include_session,
-                                            build_bids_json(dset, row, fname, json_fname,
-                                                            scale_mode=scale_mode))
-                                    list_tested_fn.append(temp_fname)
-                                except Exception as e:
-                                    # One scan failing to convert must not abort the whole
-                                    # study's BIDS conversion (mirrors tonii_all's per-scan
-                                    # guard). Report it and move on to the next scan.
-                                    report_conversion_error(row.ScanID, row.RecoID, e)
+                                            scan_rows, root_path, dset, sub_row, include_session,
+                                            written)
+                                        if written:
+                                            converted_any = True
+                                    except Exception as e:
+                                        # Roll back claim if conversion failed before output completed.
+                                        if claim_key is not None and claimed.get(claim_key) == rawdata:
+                                            del claimed[claim_key]
+                                        # One scan failing to convert must not abort the whole
+                                        # study's BIDS conversion. Report the exact failing sub_row.
+                                        report_conversion_error(sub_row.ScanID, sub_row.RecoID, e)
 
                         # Record the participant only if at least one scan actually
                         # converted; otherwise participants.tsv would list a subject
                         # with no data (BIDS PARTICIPANT_ID_MISMATCH).
-                        if list_tested_fn:
+                        if converted_any:
                             recordParticipant(participant_rows, session_rows, dset,
                                               subj_code, filtered_dset, include_session)
                         print('...Done.')
@@ -749,21 +827,33 @@ def bidsTaskLabel(visu_pars):
 
 
 def scanMethod(dset, scan_id):
-    """The Bruker method name of a scan, or None when it has no method file.
+    """The Bruker method name of a scan, or None when unavailable.
 
-    A scan can carry reconstruction data without a method file (an adjustment
-    or reference scan); it cannot be classified and is skipped. A method file
-    that is present but unreadable is a different problem and is not hidden
-    here.
+    Reads PVM ``method`` first; on legacy PV2/3 datasets that lack both
+    ``method`` and ``visu_pars``, falls back to ``acqp.ACQ_method`` or
+    ``imnd.IMND_method``.
     """
     name = get_value(dset.get_method(scan_id), 'Method')
+    if name is None:
+        avail = dset.avail_reco_id.get(scan_id) or []
+        visu_pars = dset.get_visu_pars(scan_id, avail[0]) if avail else None
+        if visu_pars is None:
+            name = get_value(dset.get_acqp(scan_id), 'ACQ_method')
+            if name is None:
+                try:
+                    params = dset._parameters(scan_id)
+                    name = get_value(params.get('imnd'), 'IMND_method')
+                except Exception:
+                    name = None
     return None if name is None else str(name)
 
 
 def numRepetitions(dset, scan_id):
     """Number of temporal repetitions (volumes) for a scan; 1 when unknown."""
     try:
-        nr = get_value(dset.get_method(scan_id), 'PVM_NRepetitions', 1)
+        nr = get_value(dset.get_method(scan_id), 'PVM_NRepetitions')
+        if nr is None:
+            nr = get_value(dset.get_acqp(scan_id), 'NR', 1)
         return int(nr) if nr is not None else 1
     except Exception:
         return 1
@@ -895,7 +985,8 @@ def convertUnvalidated(root_path, dset, row, subj_code, include_session, scale_m
         groups = dset.get_frame_groups(row.ScanID, row.RecoID)
     except Exception:
         groups = []
-    if derived.is_derived(groups):
+    if derived.is_derived(groups) or derived.is_derived_registered(
+            dset.get_visu_pars(row.ScanID, row.RecoID)):
         base = os.path.join(root_path, 'derivatives', 'pvraw')
         writeDerivativesDescription(base)
     else:
@@ -955,7 +1046,15 @@ def recordScanRows(scan_rows, root_path, dset, row, include_session, written):
     base = os.path.join(root_path, subject, session) if session \
         else os.path.join(root_path, subject)
     try:
-        acquired = tabular.acq_time(dset.get_visu_pars(row.ScanID, row.RecoID))
+        visu_pars = dset.get_visu_pars(row.ScanID, row.RecoID)
+    except Exception:
+        visu_pars = None
+    try:
+        acqp = dset.get_acqp(row.ScanID)
+    except Exception:
+        acqp = None
+    try:
+        acquired = tabular.acq_time(visu_pars, acqp=acqp)
     except Exception:
         acquired = None
     for path in written:
@@ -1024,12 +1123,23 @@ def writeFieldmapLinks(root_path, scan_rows):
             identifier = next((r.get('b0group') for r in rows
                                if r['filename'] == fieldmap and r.get('b0group')), None)
             identifier = identifier or f'b0map{index}'
-            # IntendedFor is participant-relative, so it carries the session.
+            # BIDS 1.11.2 standard: BIDS URIs (`bids::sub-...`) for IntendedFor.
             prefix = f'{session}/' if session else ''
-            _patchSidecar(directory, fieldmap, {
+            intended_uris = [f'bids::{subject}/{prefix}{t}' for t in targets]
+            fmap_fields = {
                 'B0FieldIdentifier': identifier,
-                'IntendedFor': [f'{prefix}{t}' for t in targets],
-            })
+                'IntendedFor': intended_uris,
+            }
+            _patchSidecar(directory, fieldmap, fmap_fields)
+            # Also link sibling magnitude / magnitude1 / magnitude2 images that
+            # belong to the same fieldmap stem so they carry B0FieldIdentifier
+            # and IntendedFor without validator warnings.
+            fm_prefix = fieldmap.rsplit('_', 1)[0]
+            for r in rows:
+                fname_r = r['filename']
+                if fname_r != fieldmap and fname_r.startswith(f'{fm_prefix}_') \
+                        and bids.suffix_of(fname_r) in ('magnitude', 'magnitude1', 'magnitude2'):
+                    _patchSidecar(directory, fname_r, fmap_fields)
             for target in targets:
                 _patchSidecar(directory, target, {'B0FieldSource': identifier})
 
@@ -1123,29 +1233,38 @@ def completeFieldsCreateFolders (df, filtered_dset, dset, multi_session, root_pa
             suffix = row.modality
         bids.validate_suffix(row.DataType, suffix)
 
-        # Collect entity labels from the datasheet (run/echo handled downstream).
+        # Collect all datasheet entity labels (run/echo/chunk resolved at write time).
         entities = {'subject': subj_id}
         if multi_session:
             entities['session'] = row.SessID
         for col, ent in (('task', 'task'), ('acq', 'acquisition'), ('ce', 'ceagent'),
-                         ('rec', 'reconstruction'), ('dir', 'direction')):
-            val = getattr(row, col)
-            if pd.notnull(val):
-                bids_validation(df, i, col, val, 64)
-                entities[ent] = val
+                         ('rec', 'reconstruction'), ('dir', 'direction'),
+                         ('inv', 'inversion'), ('flip', 'flip'),
+                         ('mt', 'mtransfer'), ('part', 'part')):
+            if hasattr(row, col):
+                val = getattr(row, col)
+                if pd.notnull(val):
+                    bids_validation(df, i, col, val, 64)
+                    # BIDS integer indices (inv/flip) drop float '.0' from CSV parsing.
+                    if col in ('inv', 'flip') and isinstance(val, (int, float)) and float(val).is_integer():
+                        val = str(int(val))
+                    entities[ent] = val
 
         rel_dir, prefix = bids.build_prefix(entities, row.DataType)
         dtype_path = os.path.join(root_path, *rel_dir.split('/'))
         mkdir(dtype_path)
         filtered_dset.loc[i, 'FileName'] = prefix
         filtered_dset.loc[i, 'Dir'] = dtype_path
+        if 'Entities' in filtered_dset.columns:
+            filtered_dset.at[i, 'Entities'] = entities
 
     return filtered_dset
 
 
 def is_localizer(dset, scan_id, reco_id):
     from ..lib.bids import is_localizer_protocol
-    return is_localizer_protocol(dset.get_visu_pars(scan_id, reco_id))
+    return is_localizer_protocol(dset.get_visu_pars(scan_id, reco_id),
+                                 acqp=dset.get_acqp(scan_id))
 
 
 def override_header(pvobj, subjtype, position):

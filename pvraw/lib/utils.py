@@ -337,18 +337,91 @@ def func_volume_tr(dset, row, num_volumes):
     return (scan_time / num_volumes) / 1000.0
 
 
-def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_for=None):
+def _stem_for(fname, modality, entities=None, **extra_entities):
+    """Build a canonical BIDS stem when ``entities`` is provided, else append."""
+    if entities is not None:
+        from . import bids
+
+        merged = dict(entities)
+        for k, v in extra_entities.items():
+            if v is not None:
+                merged[k] = v
+        return bids.build_stem(merged, str(modality))
+    parts = [fname]
+    for short, key in (('echo', 'echo'), ('chunk', 'chunk'), ('part', 'part')):
+        val = extra_entities.get(key)
+        if val is not None:
+            parts.append(f'{short}-{val}')
+    parts.append(str(modality))
+    return '_'.join(parts)
+
+
+def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, scale_mode='header'):
+    """Extract one real/imag part along the ``complex`` axis without flattening them together."""
+    from pvraw.app.tonifti.base import BaseMethods
+
+    from . import bids
+
+    visu_pars = dset.get_visu_pars(scan_id, reco_id)
+    parts = bids.complex_parts(visu_pars, dset.get_frame_groups(scan_id, reco_id))
+    if part_label not in parts:
+        raise InvalidValueInField(
+            f"ScanID:[{scan_id}] RecoID:[{reco_id}] does not carry part '{part_label}' "
+            f"(available: {parts}).")
+    part_idx = parts.index(part_label)
+    scanobj = dset._scan_bridge(scan_id, reco_id)
+    data_dict = BaseMethods.get_data_dict(scanobj, reco_id)
+    labels = list(data_dict['axis_labels'])
+    dataobj = data_dict['data_array']
+    slope, offset = data_dict['data_slope'], data_dict['data_offset']
+    header_scale_mode = scale_mode
+    if scale_mode != 'none' and (scale_mode == 'apply' or np.ndim(slope) or np.ndim(offset)):
+        dataobj = BaseMethods._apply_scale(dataobj, slope, offset)
+        header_scale_mode = 'apply'
+    complex_axis = labels.index('complex')
+    dataobj = np.take(dataobj, part_idx, axis=complex_axis)
+    labels.pop(complex_axis)
+    affine = dset.get_affine(scan_id, reco_id)
+    return BaseMethods._assemble_nifti1image(
+        scanobj, dataobj, affine, header_scale_mode, axis_labels=labels, reco_id=reco_id)
+
+
+def _write_parametric_volume(volume, affine, out_path):
+    """Write a single scaled 3D float32 parametric/derivative map with a clean NIfTI header."""
+    import nibabel as nib
+
+    arr = np.asarray(volume, dtype=np.float32)
+    nii = nib.Nifti1Image(arr, affine)
+    nii.header.set_data_dtype(np.float32)
+    nii.header.set_xyzt_units('mm')
+    nii.header.set_qform(affine, code=1)
+    nii.header.set_sform(affine, code=1)
+    nii.header['descrip'] = b'pvraw'
+    if arr.size:
+        nii.header['cal_min'] = float(np.nanmin(arr))
+        nii.header['cal_max'] = float(np.nanmax(arr))
+    nii.to_filename(out_path)
+    return nii
+
+
+def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_for=None,
+                    entities=None):
     """Convert one datasheet row and return the NIfTI paths written.
 
     The paths are what ``_scans.tsv`` is built from: only the converter knows how
     many files one row becomes, since echoes and slice-pack chunks each get their own.
+    When ``entities`` (long-name BIDS entity dict) is provided, every output stem is
+    built through ``bids.build_stem`` so ``run``, ``echo``, ``chunk``, ``inv``,
+    ``flip``, ``mt``, and ``part`` always land in canonical BIDS entity order.
     """
     import pandas as pd
 
+    from . import derived
+
     written = []
-    # The sidecar is always written. The -j template only chooses which metadata
-    # goes into it: without one, save_json uses the built-in COMMON_META_REF.
-    ref = get_bids_ref_obj(json_path, row) if json_path else None
+    # The sidecar is always written. The -j template chooses a custom metadata
+    # table; without one, get_bids_ref_obj merges the built-in modality tables.
+    ref = get_bids_ref_obj(json_path, row)
 
     # TaskName is required for func and must equal the task- entity label.
     task_name = row.task if (pd.notnull(row.task) and re.search('func', str(row.DataType),
@@ -358,11 +431,23 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
         crop = [int(row.Start), int(row.End)]
     else:
         crop = None
+    modality = str(row.modality)
+
+    row_part = (str(row.part).strip().lower()
+                if (hasattr(row, 'part') and pd.notnull(row.part)) else None)
+    axis_labels = dset.get_axis_labels(row.ScanID, row.RecoID)
+    is_complex_split = ('complex' in axis_labels and row_part in ('real', 'imag'))
+
     if dset.is_multi_echo(row.ScanID, row.RecoID):  # multi_echo
-        nii_objs = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
+        if is_complex_split:
+            nii_objs = _extract_complex_part_nifti(
+                dset, row.ScanID, row.RecoID, row_part, scale_mode=scale_mode)
+        else:
+            nii_objs = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
+        if not isinstance(nii_objs, list):
+            nii_objs = [nii_objs]
         for echo, nii in enumerate(nii_objs):
-            # caught a bug here for multiple echo, changed fname to currentFileName
-            currentFileName = f'{fname}_echo-{echo + 1}_{row.modality}'
+            currentFileName = _stem_for(fname, modality, entities=entities, echo=echo + 1)
             output_path = os.path.join(row.Dir, currentFileName)
             nii.to_filename(f'{output_path}.nii.gz')
             written.append(f'{output_path}.nii.gz')
@@ -372,46 +457,107 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                            metadata=ref, condition=['me', echo], task_name=task_name,
                            num_slices=nslices,
                            repetition_time=func_volume_tr(dset, row, nvol))
-    elif re.fullmatch(r'T[12]map', str(row.modality)):
+    elif re.fullmatch(r'(?:T1|T2|T2star)map', modality):
         # A parametric map is one volume of an ISA fit, not the whole stack, and
-        # BIDS states T1map/T2map "In seconds (s)" while ParaVision fits in ms.
-        # Both the element and the scale come from lib/derived.
-        import nibabel as nib
-
-        from . import derived
-
+        # BIDS states T1map/T2map/T2starmap "In seconds (s)" while ParaVision fits
+        # in ms. Bake Bruker's scl_slope/scl_inter first ('apply'), then scale to
+        # seconds, clearing scl_slope/scl_inter and recomputing cal_min/cal_max.
         visu_pars = dset.get_visu_pars(row.ScanID, row.RecoID)
-        found = derived.isa_map(visu_pars)
+        found = derived.isa_map(visu_pars, method=dset.get_method(row.ScanID))
         if found is None:
             raise InvalidValueInField(
                 f'ScanID:[{row.ScanID}] RecoID:[{row.RecoID}] is labelled '
                 f'{row.modality} but carries no recognisable ISA relaxation map.')
         index, _, scale = found
-        stack = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
+        stack = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode='apply')
         stack = stack[0] if isinstance(stack, list) else stack
-        volume = np.asarray(stack.dataobj)[..., index] * scale
-        nii = nib.Nifti1Image(volume, stack.affine, stack.header)
-        nii.header.set_data_dtype(volume.dtype)
-        current = f'{fname}_{row.modality}'
-        nii.to_filename(os.path.join(row.Dir, f'{current}.nii.gz'))
-        written.append(os.path.join(row.Dir, f'{current}.nii.gz'))
+        volume = np.asarray(stack.get_fdata(), dtype=np.float32)[..., index] * scale
+        current = _stem_for(fname, modality, entities=entities)
+        out_path = os.path.join(row.Dir, f'{current}.nii.gz')
+        _write_parametric_volume(volume, stack.affine, out_path)
+        written.append(out_path)
+        dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir, metadata=ref,
+                       num_slices=volume.shape[2] if volume.ndim >= 3 else 1)
+    elif modality in derived.DTI_SUFFIXES:
+        # BIDS 1.11.2 raw dwi/ScannerDerivatives (FA, ADC, S0map, trace, ...):
+        # single 3D map extracted from ParaVision's FG_DTI stack, no bval/bvec.
+        visu_pars = dset.get_visu_pars(row.ScanID, row.RecoID)
+        maps = {sfx: idx for idx, sfx in derived.dti_maps(visu_pars)}
+        if modality not in maps:
+            raise InvalidValueInField(
+                f'ScanID:[{row.ScanID}] RecoID:[{row.RecoID}] is labelled '
+                f'{row.modality} but carries no matching FG_DTI element.')
+        index = maps[modality]
+        stack = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode='apply')
+        stack = stack[0] if isinstance(stack, list) else stack
+        volume = np.asarray(stack.get_fdata(), dtype=np.float32)[..., index]
+        current = _stem_for(fname, modality, entities=entities)
+        out_path = os.path.join(row.Dir, f'{current}.nii.gz')
+        _write_parametric_volume(volume, stack.affine, out_path)
+        written.append(out_path)
         dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir, metadata=ref,
                        num_slices=volume.shape[2] if volume.ndim >= 3 else 1)
     else:
-        niiobj = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
+        if is_complex_split:
+            niiobj = _extract_complex_part_nifti(
+                dset, row.ScanID, row.RecoID, row_part, scale_mode=scale_mode)
+        else:
+            niiobj = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
+        condition_override = None
+        # Bruker FieldMap dual-frame reconstructions (PV5.1 ['Hz', 'a.u.'] or
+        # PV6+ 2-echo magnitude pdata/2) split across FG_ECHO into a 2-element
+        # list of 3D volumes. Pick the matching volume for fieldmap / magnitude
+        # / magnitude1 / magnitude2 rather than emitting invalid chunk-01/-02.
+        if isinstance(niiobj, list) and len(niiobj) == 2 and modality in (
+            'fieldmap', 'magnitude', 'magnitude1', 'magnitude2'
+        ):
+            if modality == 'fieldmap':
+                niiobj = niiobj[0]
+            elif modality == 'magnitude':
+                from .loader import _bids_fieldmap_units
+
+                raw_u = get_value(dset.get_visu_pars(row.ScanID, row.RecoID), 'VisuCoreDataUnits')
+                u0 = (raw_u[0]
+                      if (isinstance(raw_u, (list, tuple)) or hasattr(raw_u, '__array__')) and len(raw_u)
+                      else raw_u)
+                if _bids_fieldmap_units(u0) is not None:
+                    # PV5.1 ['Hz', 'a.u.'] dual-frame reco: frame 1 is the magnitude volume.
+                    niiobj = niiobj[1]
+                else:
+                    # PV6+ 2-echo pure-magnitude companion reco: echo 1 (higher SNR).
+                    niiobj = niiobj[0]
+                    condition_override = ['me', 0]
+            elif modality == 'magnitude1':
+                niiobj = niiobj[0]
+                condition_override = ['me', 0]
+            elif modality == 'magnitude2':
+                niiobj = niiobj[1]
+                condition_override = ['me', 1]
+
         # A multi-slicepack acquisition reconstructs to several images. Give each a
         # BIDS ``chunk-`` entity (with its own sidecar / bval-bvec) rather than
         # appending an invalid ``-NN`` suffix to the stem and leaving one shared
         # sidecar with no matching data file.
         chunks = niiobj if isinstance(niiobj, list) else [niiobj]
         for i, nii in enumerate(chunks):
-            if len(chunks) > 1:
-                current = f'{fname}_chunk-{str(i + 1).zfill(2)}_{row.modality}'
-            else:
-                current = f'{fname}_{row.modality}'
+            # Squeeze a trailing size-1 4th axis left by single-volume cropping on
+            # 3D fieldmap/magnitude images.
+            if nii.ndim == 4 and nii.shape[3] == 1 and modality in (
+                'fieldmap', 'magnitude', 'magnitude1', 'magnitude2'
+            ):
+                import nibabel as nib
+                nii = nib.Nifti1Image(np.asarray(nii.dataobj)[..., 0], nii.affine, nii.header)
+            chunk_label = str(i + 1).zfill(2) if len(chunks) > 1 else None
+            current = _stem_for(fname, modality, entities=entities, chunk=chunk_label)
+            # Validate ASL context BEFORE writing the NIfTI so a failing ASL scan
+            # never leaves an orphan .nii.gz on disk without aslcontext.tsv / JSON.
+            asl_extra = None
+            if re.fullmatch('asl', modality, re.IGNORECASE):
+                asl_extra = _write_asl_context(dset, row, current, nii)
+
             nii.to_filename(os.path.join(row.Dir, f'{current}.nii.gz'))
             written.append(os.path.join(row.Dir, f'{current}.nii.gz'))
-            if re.search('dwi', row.modality, re.IGNORECASE):
+            if re.fullmatch('dwi', modality, re.IGNORECASE):
                 # DTI parameter (FSL style); one bval/bvec per written volume
                 nvol = nii.shape[3] if nii.ndim >= 4 else 1
                 bkwargs = {'dir': row.Dir, 'reco_id': row.RecoID, 'num_volumes': nvol}
@@ -420,27 +566,22 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                 if len(chunks) > 1:
                     bkwargs['pack_idx'] = i
                 dset.save_bdata(row.ScanID, current, **bkwargs)
-            # magnitude data does not require JSON (BIDS)
-            # ASL needs a volume-by-volume context file next to the image. Without
-            # it the validator silently skips ELEVEN checks: aslcontext is an
-            # association, not a required file, and every ASL check is guarded on
-            # its presence -- so a missing one is unmeasurable rather than an error.
-            asl_extra = None
-            if re.fullmatch('asl', str(row.modality), re.IGNORECASE):
-                asl_extra = _write_asl_context(dset, row, current, nii)
 
-            if not re.search('magnitude', row.modality, re.IGNORECASE):
-                condition = ['fm', None] if re.search('fieldmap', row.modality, re.IGNORECASE) else None
-                # Slice/volume counts from the written image (authoritative for the
-                # SliceTiming length check inside save_json).
-                num_slices = nii.shape[2] if nii.ndim >= 3 else 1
-                nvol = nii.shape[3] if nii.ndim >= 4 else 1
-                dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir,
-                               metadata=ref, condition=condition,
-                               task_name=task_name, intended_for=intended_for,
-                               num_slices=num_slices,
-                               repetition_time=func_volume_tr(dset, row, nvol),
-                               extra=asl_extra)
+            # Write JSON sidecars for magnitude images too so they carry scanner
+            # metadata and B0FieldIdentifier / EchoTime without validator warnings.
+            condition = condition_override
+            if condition is None and re.search('fieldmap', modality, re.IGNORECASE):
+                condition = ['fm', None]
+            # Slice/volume counts from the written image (authoritative for the
+            # SliceTiming length check inside save_json).
+            num_slices = nii.shape[2] if nii.ndim >= 3 else 1
+            nvol = nii.shape[3] if nii.ndim >= 4 else 1
+            dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir,
+                           metadata=ref, condition=condition,
+                           task_name=task_name, intended_for=intended_for,
+                           num_slices=num_slices,
+                           repetition_time=func_volume_tr(dset, row, nvol),
+                           extra=asl_extra)
     return written
 
 

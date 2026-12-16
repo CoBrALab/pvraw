@@ -1,5 +1,6 @@
-"""Regression tests for BIDS 1.11.2, brukerapi 0.5.0, legacy PV2/3, and metadata fixes."""
+"""Regression tests for BIDS 1.11.2, brukerapi 0.5.0, geometry, and metadata fixes."""
 
+import json
 import zipfile
 
 import nibabel as nib
@@ -10,9 +11,10 @@ from pvraw.api.analyzer.affine import AffineAnalyzer, _safe_float_array
 from pvraw.api.data.study import _archive_root
 from pvraw.api.helper.base import normalized_axes
 from pvraw.app.tonifti.header import Header
-from pvraw.lib import reference, tabular
+from pvraw.lib import asl, bids, derived, reference, tabular
 from pvraw.lib.loader import BrukerLoader
 from pvraw.lib.utils import _excel_col, get_bids_ref_obj, meta_get_value
+from pvraw.scripts.pvraw import writeFieldmapLinks
 
 
 class _Params(dict):
@@ -199,6 +201,110 @@ def test_get_bids_ref_obj_without_json_template_merges_modality_tables():
     assert 'EchoTime1' in ref_fm and 'EchoTime2' in ref_fm
 
 
+# --------------------------------------------------------------------------- #
+# FieldMap, DTI maps, MGE T2starmap, complex parts, PET/CT guard, IntendedFor
+# --------------------------------------------------------------------------- #
+
+def test_fieldmap_plan_all_three_layouts():
+    # 1. PV5.1 dual-frame ['Hz', 'a.u.']
+    assert bids.fieldmap_plan(_Params({'VisuCoreDataUnits': ['Hz', 'a.u.']}), [('echo', 2)]) == [
+        ('fieldmap', None, None), ('magnitude', None, None),
+    ]
+    # 2. PV6+ standalone 3D Hz map
+    assert bids.fieldmap_plan(_Params({'VisuCoreDataUnits': 'Hz'}), []) == [('fieldmap', None, None)]
+    # 3. Companion 2-echo magnitude with Hz sibling -> singular 'magnitude' (BIDS Case 3)
+    assert bids.fieldmap_plan(_Params({}), [('echo', 2)], has_hz_sibling=True) == [('magnitude', None, None)]
+    # 4. Dual-echo magnitude without Hz sibling -> magnitude1 + magnitude2
+    assert bids.fieldmap_plan(_Params({}), [('echo', 2)], has_hz_sibling=False) == [
+        ('magnitude1', None, None), ('magnitude2', None, None),
+    ]
+
+
+def test_dti_maps_mge_t2starmap_and_derived_registered():
+    vp_dti = _Params({
+        'VisuFGElemId': ['DTI_A0', 'DTI_TRACE', 'DTI_FA', 'DTI_TWI', 'DTI_L1'],
+    })
+    assert derived.dti_maps(vp_dti) == [(0, 'S0map'), (1, 'ADC'), (2, 'FA'), (3, 'trace')]
+
+    vp_isa = _Params({'VisuFGElemComment': ['fitted', 'T2 relaxation time', 'sd']})
+    assert derived.isa_map(vp_isa, method=_Params({'Method': 'Bruker:MGE'})) == (1, 'T2starmap', 1e-3)
+    assert derived.isa_map(vp_isa, method=_Params({'Method': 'Bruker:MSME'})) == (1, 'T2map', 1e-3)
+
+    assert derived.is_derived_registered(_Params({'VisuSeriesTypeId': 'DERIVED_REGISTERED'})) is True
+    assert derived.is_derived_registered(_Params({'VisuSeriesTypeId': 'DERIVED_PRIMARY'})) is False
+
+
+def test_complex_parts_and_non_mri_modality_guard():
+    assert bids.complex_parts(_Params({'VisuCoreFrameType': ['REAL_IMAGE', 'IMAGINARY_IMAGE']}),
+                              [('complex', 2)]) == ['real', 'imag']
+    assert bids.complex_parts(_Params({'VisuCoreFrameType': 'PHASE_IMAGE'}), []) == ['phase']
+    assert bids.complex_parts(_Params({'VisuCoreFrameType': 'MAGNITUDE_IMAGE'}), []) == []
+
+    assert bids.is_non_mri_modality(_Params({'VisuInstanceModality': 'PT'})) is True
+    assert bids.is_non_mri_modality(_Params({'VisuInstanceModality': 'CT'})) is True
+    assert bids.is_non_mri_modality(_Params({'VisuInstanceModality': 'MR'})) is False
+    assert bids.is_non_mri_modality(_Params({})) is False
+
+
+def test_intended_for_uses_bids_uris_and_patches_magnitude_sibling(tmp_path):
+    fmap_dir = tmp_path / 'sub-01' / 'ses-1' / 'fmap'
+    dwi_dir = tmp_path / 'sub-01' / 'ses-1' / 'dwi'
+    fmap_dir.mkdir(parents=True)
+    dwi_dir.mkdir(parents=True)
+    (fmap_dir / 'sub-01_ses-1_fieldmap.json').write_text(json.dumps({'Units': 'Hz'}))
+    (fmap_dir / 'sub-01_ses-1_magnitude.json').write_text(json.dumps({'EchoTime': 0.002}))
+    (dwi_dir / 'sub-01_ses-1_dwi.json').write_text(json.dumps({'EchoTime': 0.03}))
+
+    scan_rows = {
+        ('sub-01', 'ses-1'): [
+            {'filename': 'fmap/sub-01_ses-1_fieldmap.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_ses-1_magnitude.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'dwi/sub-01_ses-1_dwi.nii.gz', 'acq_time': '2024-01-01T10:05:00', 'b0group': None},
+        ]
+    }
+    writeFieldmapLinks(str(tmp_path), scan_rows)
+
+    fm_js = json.loads((fmap_dir / 'sub-01_ses-1_fieldmap.json').read_text())
+    mag_js = json.loads((fmap_dir / 'sub-01_ses-1_magnitude.json').read_text())
+    dwi_js = json.loads((dwi_dir / 'sub-01_ses-1_dwi.json').read_text())
+    expected_uri = ['bids::sub-01/ses-1/dwi/sub-01_ses-1_dwi.nii.gz']
+    assert fm_js['IntendedFor'] == expected_uri
+    assert mag_js['IntendedFor'] == expected_uri
+    assert fm_js['B0FieldIdentifier'] == mag_js['B0FieldIdentifier'] == dwi_js['B0FieldSource'] == 'b0map1'
+
+
+# --------------------------------------------------------------------------- #
+# ASL, DWI bvec, 3D header/axes, legacy offsets, archive root
+# --------------------------------------------------------------------------- #
+
+def test_asl_interleaved2_pld_and_single_mode_rejection():
+    # INTERLEAVED2: inversion axis (2) varies faster than TI axis (3) -> [0.03, 0.03, 0.1, 0.1, 0.2, 0.2]
+    vp = _Params({
+        'VisuAcqInversionTime': np.array([30.0, 100.0, 200.0]),
+        'VisuFGOrderDesc': [[2, 'FG_IRMODE', '', 0, 1], [3, 'FG_MOVIE', '', 1, 1]],
+        'VisuFGElemComment': ['Selective Inversion', 'Non-selective Inversion'],
+        'VisuGroupDepVals': [['VisuFGElemComment', 0], ['VisuAcqInversionTime', 0]],
+    })
+    types = ['control', 'label'] * 3
+    assert asl.post_labeling_delay(
+        'PASL', _Params({'Method': 'Bruker:FAIR_EPI'}), vp, types
+    ) == pytest.approx([0.03, 0.03, 0.1, 0.1, 0.2, 0.2])
+
+    # PV7/360 PVM_Casl* parameters
+    casl_sc = asl.sidecar_fields(
+        'Bruker:CASL_EPI',
+        _Params({'PVM_CaslLabelTime': 2500.0, 'PVM_CaslPostLabelTime': 300.0}),
+        _Params({}), ['control', 'label', 'control', 'label'],
+    )
+    assert casl_sc['LabelingDuration'] == pytest.approx(2.5)
+    assert casl_sc['PostLabelingDelay'] == pytest.approx(0.3)
+
+    # Single-mode FAIR rejected
+    assert asl.is_paired_asl('Bruker:FAIR_RARE', _Params({'FairMode': 'SELECTIVE'}), _Params({})) is False
+    assert asl.is_paired_asl('Bruker:FAIR_RARE', _Params({'FairMode': 'NONSELECTIVE'}), _Params({})) is False
+    assert asl.is_paired_asl('Bruker:FAIR_RARE', _Params({'FairMode': 'INTERLEAVED'}), _Params({})) is True
+
+
 def test_dwi_bmatrix_projection_and_fsl_handedness(tmp_path):
     """Exercise BrukerLoader.get_bdata(..., voxel_frame=True) on oblique and
     multi-package stub scans, plus PV5.1 fallback and save_bdata crop-after-tile."""
@@ -340,10 +446,12 @@ def test_diffusion_helper_has_no_loader_import():
 
 
 def test_3d_multipack_axes_and_header_guards():
+    # 3D OrthoReformating (3 spatial + 1 FG_SLICE) keeps 3 spatial axes intact.
     assert normalized_axes(['spatial', 'spatial', 'spatial', 'slice'], (16, 16, 16, 3)) == (
         ['spatial', 'spatial', 'spatial', 'slice'], [16, 16, 16, 3]
     )
 
+    # 3D NIfTI header must NOT write slice_code or slice_duration.
     nii = nib.Nifti1Image(np.zeros((8, 8, 8), dtype=np.float32), np.eye(4))
     info = type('_Info', (), {
         'image': {'dim': 3, 'data_type': np.float32},
