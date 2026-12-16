@@ -11,6 +11,14 @@ if TYPE_CHECKING:
     from ..analyzer import ScanInfoAnalyzer
 
 
+def _first_present(*values):
+    """Return the first value that is not None (safe for numpy arrays)."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
 class SeqParams(BaseHelper):
     """Per-scan acquisition parameters: timing, flip angle, sequence identity.
 
@@ -30,21 +38,51 @@ class SeqParams(BaseHelper):
     def __init__(self, analobj: ScanInfoAnalyzer):
         super().__init__()
         visu_pars = analobj.visu_pars
+        acqp = analobj.acqp
+        imnd = getattr(analobj, 'imnd', None)
 
-        self.repetition_time = get_value(visu_pars, 'VisuAcqRepetitionTime')
-        self.echo_time = get_value(visu_pars, 'VisuAcqEchoTime')
+        self.repetition_time = _first_present(
+            get_value(visu_pars, 'VisuAcqRepetitionTime'),
+            get_value(acqp, 'ACQ_repetition_time'),
+        )
+        self.echo_time = _first_present(
+            get_value(visu_pars, 'VisuAcqEchoTime'),
+            get_value(acqp, 'ACQ_echo_time'),
+            get_value(imnd, 'IMND_echo_time'),
+        )
         self.inversion_time = get_value(visu_pars, 'VisuAcqInversionTime')
-        self.flip_angle = get_value(visu_pars, 'VisuAcqFlipAngle')
+        if self.inversion_time is None:
+            acq_ti = get_value(acqp, 'ACQ_inversion_time')
+            if isinstance(acq_ti, (int, float)) and acq_ti > 0:
+                self.inversion_time = acq_ti
+        self.flip_angle = _first_present(
+            get_value(visu_pars, 'VisuAcqFlipAngle'),
+            get_value(acqp, 'ACQ_flip_angle'),
+        )
         self.pixel_bandwidth = get_value(visu_pars, 'VisuAcqPixelBandwidth')
-        self.num_averages = get_value(visu_pars, 'VisuAcqNumberOfAverages')
+        self.num_averages = _first_present(
+            get_value(visu_pars, 'VisuAcqNumberOfAverages'),
+            get_value(acqp, 'NA'),
+        )
         self.echo_train_length = get_value(visu_pars, 'VisuAcqEchoTrainLength')
-        self.imaging_frequency = get_value(visu_pars, 'VisuAcqImagingFrequency')
-        self.sequence_name = get_value(visu_pars, 'VisuAcqSequenceName')
+        self.imaging_frequency = _first_present(
+            get_value(visu_pars, 'VisuAcqImagingFrequency'),
+            get_value(acqp, 'BF1'),
+            get_value(imnd, 'IMND_bf1'),
+        )
+        self.sequence_name = _first_present(
+            get_value(visu_pars, 'VisuAcqSequenceName'),
+            get_value(acqp, 'ACQ_method'),
+            get_value(imnd, 'IMND_method'),
+        )
         # The acquisition start, as BIDS spells a datetime (see tabular.acq_time).
-        self.acq_date = tabular.acq_time(visu_pars) if visu_pars else None
-        self.scan_name = get_value(analobj.acqp, 'ACQ_scan_name')
+        self.acq_date = tabular.acq_time(visu_pars, acqp=acqp)
+        self.scan_name = get_value(acqp, 'ACQ_scan_name')
         # NR has no Visu counterpart: the repetitions become FG_MOVIE/FG_CYCLE frames.
-        self.num_repetitions = get_value(analobj.method, 'PVM_NRepetitions')
+        self.num_repetitions = _first_present(
+            get_value(analobj.method, 'PVM_NRepetitions'),
+            get_value(acqp, 'NR'),
+        )
 
     def get_info(self):
         return {

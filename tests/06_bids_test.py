@@ -321,9 +321,8 @@ def test_predict_derived_stack_only_when_it_is_a_map():
 # The verdict table: every schema field is accounted for
 # --------------------------------------------------------------------------- #
 
-#: Rule groups covering the datatypes this converter emits. `asl` is deliberately
-#: absent until the perf datatype lands; add it with that work, not before.
-_VERDICT_GROUPS = ('mri', 'anat', 'func', 'dwi', 'fmap', 'qmri', 'entity_rules')
+#: Rule groups covering the datatypes this converter emits.
+_VERDICT_GROUPS = ('mri', 'anat', 'func', 'dwi', 'fmap', 'asl', 'qmri', 'entity_rules')
 
 
 def _schema_sidecar_fields():

@@ -18,6 +18,33 @@ if TYPE_CHECKING:
     from brukerapi.dataset import Dataset
 
 
+#: Shared Visu parameters copied from a scan's primary reconstruction onto
+#: derived reconstructions (ISA/DTI/ADC maps) that omit them. Covers acquisition
+#: metadata (``VisuAcq*``), coil metadata (``VisuCoil*``), and scanner/institution
+#: identity, while leaving geometry/frame-group parameters (``VisuCore*``,
+#: ``VisuFG*``) strictly to the derived reconstruction itself.
+_INHERITABLE_VISU_PREFIXES = ('VisuAcq', 'VisuCoil')
+_INHERITABLE_VISU_KEYS = frozenset({
+    'VisuManufacturer',
+    'VisuStation',
+    'VisuSystemOrderNumber',
+    'VisuInstitution',
+    'VisuMagneticFieldStrength',
+    'VisuAcquisitionProtocol',
+})
+
+
+def inherit_visu_params(visu_pars, primary_visu_pars):
+    """Copy shared acquisition/equipment/coil Visu parameters onto a derived reco."""
+    if visu_pars is None or primary_visu_pars is None or primary_visu_pars is visu_pars:
+        return
+    for key in primary_visu_pars:
+        if key not in visu_pars and (
+            key.startswith(_INHERITABLE_VISU_PREFIXES) or key in _INHERITABLE_VISU_KEYS
+        ):
+            visu_pars.set_parameter(key, primary_visu_pars.get_parameter(key))
+
+
 class ScanInfoAnalyzer(BaseAnalyzer):
     """Parses one reconstruction's parameters into human-readable information.
 
@@ -40,35 +67,20 @@ class ScanInfoAnalyzer(BaseAnalyzer):
         self._set_pars(dataset)
         if not debug:
             self.info_protocol = helper.Protocol(self).get_info()
-            if self.visu_pars:
+            if self.visu_pars or self.reco or self.d3proc:
                 self._parse_info()
 
     def _set_pars(self, dataset: Dataset):
         """Bind the parameter files of `dataset` for the helpers to read."""
         self.dataset = dataset
         parameters = dataset.parameters if dataset is not None else {}
-        for name in ('acqp', 'method', 'visu_pars'):
+        for name in ('acqp', 'method', 'visu_pars', 'reco', 'd3proc', 'imnd'):
             setattr(self, name, parameters.get(name))
         self._inherit_acq_params()
 
     def _inherit_acq_params(self):
-        """Complete a derived reconstruction's parameters with acquisition-level
-        Visu parameters it omits.
-
-        A scan has one acquisition but several reconstructions. Acquisition
-        parameters (``VisuAcq*``) describe that shared acquisition, not a
-        reconstruction's geometry, so an extra reco can leave them out (e.g.
-        ``VisuAcqGradEncoding`` / ``VisuAcqImagePhaseEncDir`` on a computed
-        T2/ADC map). Source only those from the primary (first) reconstruction,
-        where they always live; reconstruction-specific parameters (``VisuCore*``,
-        ``VisuFG*``, ...) are left to the reco itself so its own geometry is used.
-        """
-        primary = self._primary_visu_pars
-        if self.visu_pars is None or primary is None or primary is self.visu_pars:
-            return
-        for key in primary:
-            if key.startswith('VisuAcq') and key not in self.visu_pars:
-                self.visu_pars.set_parameter(key, primary.get_parameter(key))
+        """Complete a derived reconstruction's parameters with shared Visu metadata."""
+        inherit_visu_params(self.visu_pars, self._primary_visu_pars)
 
     def _parse_info(self):
         """Derive the values the geometry, header and BIDS layers consume."""

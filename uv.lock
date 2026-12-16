@@ -1,18 +1,18 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
     "python_full_version >= '3.14' and sys_platform == 'emscripten'",
     "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version == '3.13.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -36,42 +36,41 @@ wheels = [
 
 [[package]]
 name = "bids-validator-deno"
-version = "2.4.1"
+version = "3.1.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3e/f9/d536d65bf268275710e567ea335c1dfd6dd6b62d19899f4a76b9ee109e56/bids_validator_deno-2.4.1.tar.gz", hash = "sha256:a79b4af2818a200ff5a597715a3c1050ae93be7cb523bcfef54b93af057d8466", size = 83474, upload-time = "2026-02-20T15:13:26.518Z" }
+dependencies = [
+    { name = "deno" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e9/fe/bb54229c0d07df831c6eab3c8c2a42a3e747c76b979f92615d703c8a5942/bids_validator_deno-3.1.1.tar.gz", hash = "sha256:b88420e5773b3054b8f5fe6cfe29927445dc27dc67687bd884e74218358b1bf6", size = 146769, upload-time = "2026-12-11T15:14:52.073Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/f2/4e42217b9c522c2a5bcfeb5bd19950be85a928ab447ebb1ca8b6987ae603/bids_validator_deno-2.4.1-py2.py3-none-macosx_10_12_x86_64.whl", hash = "sha256:18126fed28115efbe767fc3cb558c7ebb4d215b443ac8f005c78faaaf13e0518", size = 43472933, upload-time = "2026-02-20T15:13:11.14Z" },
-    { url = "https://files.pythonhosted.org/packages/e4/61/455215eb2379d32bb5e1b8526ddeef3998e3ed7a8d425d816829b6f3a704/bids_validator_deno-2.4.1-py2.py3-none-macosx_11_0_arm64.whl", hash = "sha256:45ecc93d9e6da8ff23529dc03c128ecc5f6527155dc0a10ec00aca020bcd250f", size = 41237486, upload-time = "2026-02-20T15:13:14.121Z" },
-    { url = "https://files.pythonhosted.org/packages/4c/6f/7a8f0255e802b57ab40732264a5ee5b7cdf5910981ac6ca7338ea3559ce5/bids_validator_deno-2.4.1-py2.py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f09c1e600cae71293ab5ae9ddc30aa56a871463837a020eb23b246fa2024c462", size = 43649133, upload-time = "2026-02-20T15:13:17.144Z" },
-    { url = "https://files.pythonhosted.org/packages/28/15/4c2b1758ab7a628d9f1f401e6883ead26087a15940705a575e37450a0637/bids_validator_deno-2.4.1-py2.py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5087fcd13341f529b5404792a74e22f570e50f17e5ea4cabe9c91b1caf74cbf4", size = 44965143, upload-time = "2026-02-20T15:13:20.946Z" },
-    { url = "https://files.pythonhosted.org/packages/3c/0e/f269e72642df5cc110720828f2477c4b9c6dadaf0c347d9c97ab248ee880/bids_validator_deno-2.4.1-py2.py3-none-win_amd64.whl", hash = "sha256:24106f32e5c9dcdcec095527300e0bf683f6f4df5fb19b49a91586491eaaee5e", size = 43994665, upload-time = "2026-02-20T15:13:23.956Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/96/c3ecd8a0abe26e1bf18f330e730ce9a119a7fc03a2765d6055cfc4bdb8a6/bids_validator_deno-3.1.1-py3-none-any.whl", hash = "sha256:45e37e791f4fec10fd421055b7252171284a36dbdd368848b211f9b4f22fc415", size = 4409345, upload-time = "2026-12-11T15:14:50.613Z" },
 ]
 
 [[package]]
 name = "bidsschematools"
-version = "1.2.2"
+version = "2.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "acres" },
     { name = "click" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6e/6b/fa31ef331e9fc8abd66d97296cf403207027fdf745ca9cd1a892987ec934/bidsschematools-1.2.2.tar.gz", hash = "sha256:4401991b68acca8e8b24c28ba096796c3794260d722b1aad31229ffce941391b", size = 1795228, upload-time = "2026-03-24T15:15:45.51Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/d6/5ff28d7285d9adafff01e3043c5c7dff561a3edba7c2f4fd561f11542444/bidsschematools-2.0.1.tar.gz", hash = "sha256:7660ad633bfb9831dc793ccdbbddfb8c7e039e432bfd8b3e0cf7552853286d77", size = 1770318, upload-time = "2026-10-14T19:08:00.219Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/ed/b2f33b9019201f0421c102eae11e3cd4ced42947fcfa272d4d42690d85a8/bidsschematools-1.2.2-py3-none-any.whl", hash = "sha256:a363f94703258317b78cb293496a8a4c60da7bb7b4bb9fb2d741c3c3b38a9a1a", size = 194089, upload-time = "2026-03-24T15:15:43.425Z" },
+    { url = "https://files.pythonhosted.org/packages/60/f5/15fb5146e3aa90ff087ecaba568a19896176f623ef1793dcb81e645eeb42/bidsschematools-2.0.1-py3-none-any.whl", hash = "sha256:b661138f510d196dc878297bc62678538f6ed6b98eef4cd8a507f59f281c744e", size = 195663, upload-time = "2026-10-14T19:07:58.219Z" },
 ]
 
 [[package]]
 name = "brukerapi"
-version = "0.4.6"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/92/d1/01db4e3a01b95a8087ea124407495ce6b5fd4e9a645766d669a910718cbe/brukerapi-0.4.6.tar.gz", hash = "sha256:24616ea608169cdc7b67f935da403cfd5475824d8637b7f8625350c25887fd52", size = 120957, upload-time = "2026-08-24T09:19:45.822Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dd/41/fe6c51822b0786aec7f05986a2cb56742b2e3cdf20911bb85746c090dbe2/brukerapi-0.5.0.tar.gz", hash = "sha256:fd1fa3db1f40a81a1bfd965eb322f126c5fb6c4e977dbcc23a21da0cbca6f6a7", size = 152184, upload-time = "2026-12-16T14:43:15.733Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/7d/9c2f87105bd98afa915f48d83228fd15c6fe4e3a8822355794089e04547c/brukerapi-0.4.6-py3-none-any.whl", hash = "sha256:e35ad12be930a67717086d56e9c616ec4a0a100b87e396c5e6d444aa9317221b", size = 72547, upload-time = "2026-08-24T09:19:44.765Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/b5/15e33a70e1637b7566a6abb65c5ee2c72cf9255674b8f544d31c874b3f29/brukerapi-0.5.0-py3-none-any.whl", hash = "sha256:e6833f05a577774fcac03ee9471e75dbef8a7464b6ce7d80dca737dcc10a973b", size = 88197, upload-time = "2026-12-16T14:43:14.767Z" },
 ]
 
 [[package]]
@@ -93,6 +92,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
+]
+
+[[package]]
+name = "deno"
+version = "2.9.9"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7f/9d/ee114b49e751894225ec84f471fd50bc08380d3ffadde2dada8f6f7b8317/deno-2.9.9.tar.gz", hash = "sha256:9fc3ce06555df86d13f015f2aea2f370785a4a046f6a8c839bae805d730bcb65", size = 8169, upload-time = "2026-12-09T10:41:28.36Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c3/7e/6a1932bff9fffc87550e270c111a78c3bccddda6525eb1974bd0b338a137/deno-2.9.9-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:11b9e12f11afccf78349357ac350db09f48e0c2573a81cc917e8557b513a3c71", size = 44266638, upload-time = "2026-12-09T10:41:13.969Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/37/82b69b6a0c50883defeaa7c568ed42f3e28f19591ccbf739abddda34ddd5/deno-2.9.9-py3-none-macosx_11_0_arm64.whl", hash = "sha256:587a79f0ea985e6515b4955c6cb03afd634ee7c4e4ac9eca068dc5b37bd0e69b", size = 39738886, upload-time = "2026-12-09T10:41:16.692Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/a6/cee71059df68963eb391fbf6af7f572d09d1c4fecdbe948d8ce8346b1270/deno-2.9.9-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:f693a51b9181a30ec4d5c93dbe56783663a0557ba2c7cba45115cbf35d1d48bc", size = 40981110, upload-time = "2026-12-09T10:41:19.537Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/d1/e97843a769023a315459335844cc5d7115def922495986886d8b8d7a8e5a/deno-2.9.9-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:f7ecb463b29d75a766566ef8cb70b1c0ca22985c99e6039fcf1155157eaf3cd1", size = 43140395, upload-time = "2026-12-09T10:41:22.741Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/aa/f8f76843188ee0d77fc1e22b1aa0951f03cf736f16438a63456b71311fd9/deno-2.9.9-py3-none-win_amd64.whl", hash = "sha256:76e2b0446b16010c93a6e21c7f690d6111056e9f072bcb2dc21731fe1654d22b", size = 43245619, upload-time = "2026-12-09T10:41:25.971Z" },
 ]
 
 [[package]]
@@ -335,9 +347,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bids-validator-deno", marker = "extra == 'dev'" },
-    { name = "bidsschematools", specifier = ">=1.2" },
-    { name = "brukerapi", specifier = ">=0.4.6" },
+    { name = "bids-validator-deno", marker = "extra == 'dev'", specifier = ">=3.1.0" },
+    { name = "bidsschematools", specifier = ">=2.0" },
+    { name = "brukerapi", specifier = ">=0.5.0" },
     { name = "jsonschema", specifier = ">=4.0" },
     { name = "nibabel", specifier = ">=3.2.1" },
     { name = "numpy", specifier = ">=1.23.2" },

@@ -76,8 +76,10 @@ class Orientation(BaseHelper):
     def __init__(self, analobj: ScanInfoAnalyzer):
         super().__init__()
         visu_pars = analobj.visu_pars
+        acqp = getattr(analobj, 'acqp', None)
         self.subject_type = get_value(visu_pars, "VisuSubjectType")
-        self.subject_position = get_value(visu_pars, "VisuSubjectPosition")
+        self.subject_position = (get_value(visu_pars, "VisuSubjectPosition")
+                                 or get_value(acqp, "ACQ_patient_pos"))
 
     def get_info(self):
         return {

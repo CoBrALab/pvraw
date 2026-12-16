@@ -42,7 +42,7 @@ def test_equation_fields_resolve():
               NSLICES=3)                           # multi-slice -> 'k'
 
     assert np.allclose(_resolve('EchoTime', visu=visu), [0.010, 0.020])
-    assert _resolve('MagneticFieldStrength', visu=visu) == pytest.approx(400.0 / 42.576)
+    assert _resolve('MagneticFieldStrength', visu=visu) == pytest.approx(400.0 / 42.5774785)
     assert _resolve('DeviceSerialNumber', visu=visu) == '12345'
     # SliceEncodingDirection: pvraw reconstructs slices on the k axis; emit 'k' for
     # multi-slice data (a BIDS string, not the integer the old mapping produced).

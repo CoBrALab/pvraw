@@ -160,49 +160,64 @@ def _parse(target, recipe):
 
 
 def _archive_root(path: Path):
-    """The study directory inside an archive, as a ``zipfile.Path``.
+    """The study directory inside an archive and its open ``ZipFile`` handle.
 
-    A PvDataset archive wraps the study in a single top-level directory (a
-    ``.PvDatasets`` export adds a sibling ``.examination`` file). `brukerapi`
-    reads through the pathlib protocol, so the member path is handed over
-    directly rather than extracting the archive.
+    A PvDataset archive normally wraps the study in a single top-level directory
+    (a ``.PvDatasets`` export adds a sibling ``.examination`` file, and macOS
+    adds ``__MACOSX``). Archives whose ``subject``, ``acqp``, or numbered scan
+    folders sit directly at the archive root are also accepted.
     """
-    root = zipfile.Path(zipfile.ZipFile(path))
-    directories = [child for child in root.iterdir() if child.is_dir()]
-    if len(directories) != 1:
-        raise FileNotValidError(str(path), 'PvDataset archive')
-    return directories[0]
+    zf = zipfile.ZipFile(path)
+    root = zipfile.Path(zf)
+    children = [child for child in root.iterdir() if child.name != '__MACOSX']
+    directories = [child for child in children if child.is_dir()]
+    if len(directories) == 1 and not any(
+        child.name in ('subject', 'acqp') or (child.is_dir() and child.name.isdigit())
+        for child in children
+    ):
+        return zf, directories[0]
+    if any(
+        child.name in ('subject', 'acqp') or (child.is_dir() and child.name.isdigit())
+        for child in children
+    ):
+        return zf, root
+    if len(directories) == 1:
+        return zf, directories[0]
+    zf.close()
+    raise FileNotValidError(str(path), 'PvDataset archive')
 
 
 def _open_container(path: Path):
-    """Open `path` as a `brukerapi` folder.
+    """Open `path` as ``(container, zipfile_handle_or_None)``.
 
     A study is recognised by its ``subject`` file and an individually exported
     scan by an ``acqp`` at its root. Anything else is a plain ``Folder``, whose
     numbered scan directories -- a partial export omits the ``subject`` file --
     are what ``_scan_index`` addresses; a directory that is no PvDataset at all
-    simply indexes no scans. An archive takes the same fallbacks as the
-    directory it extracts to: the two forms are the same PvDataset, so which
-    one the user hands over must not change what converts (issue #62 -- the
-    directory branch used to reject the partial exports the archive branch
-    accepted).
+    simply indexes no scans.
     """
     if not path.exists():
         raise FileNotValidError(str(path), 'PvDataset')
 
+    zf = None
     if path.is_file():
         if not zipfile.is_zipfile(path):
             raise FileNotValidError(str(path), 'PvDataset')
-        path = _archive_root(path)
+        zf, path = _archive_root(path)
 
     try:
-        return BrukerapiStudy(path, dataset_state=UNLOADED)
-    except NotStudyFolder:
-        pass
-    try:
-        return Experiment(path, dataset_state=UNLOADED)
-    except NotExperimentFolder:
-        return Folder(path, dataset_state=UNLOADED)
+        try:
+            return BrukerapiStudy(path, dataset_state=UNLOADED), zf
+        except NotStudyFolder:
+            pass
+        try:
+            return Experiment(path, dataset_state=UNLOADED), zf
+        except NotExperimentFolder:
+            return Folder(path, dataset_state=UNLOADED), zf
+    except Exception:
+        if zf is not None:
+            zf.close()
+        raise
 
 
 def _scan_index(container) -> dict:
@@ -238,10 +253,23 @@ class Study(BaseAnalyzer):
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
-        self._container = _open_container(self._path)
+        self._container, self._zipfile = _open_container(self._path)
         self._scans = _scan_index(self._container)
         self._subject = self._load_subject()
         self._parse_header()
+
+    def close(self) -> None:
+        """Close any underlying archive file handle."""
+        if getattr(self, '_zipfile', None) is not None:
+            self._zipfile.close()
+            self._zipfile = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
     def _load_subject(self) -> JCAMPDX | None:
         """The study-level ``subject`` file, or None when the export omits it."""

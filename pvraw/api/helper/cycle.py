@@ -19,7 +19,9 @@ class Cycle(BaseHelper):
     """
     def __init__(self, analobj: ScanInfoAnalyzer):
         super().__init__()
-        scan_time = get_value(analobj.visu_pars, "VisuAcqScanTime") or 0
+        scan_time = (get_value(analobj.visu_pars, "VisuAcqScanTime")
+                     or get_value(getattr(analobj, 'acqp', None), "ACQ_scan_time")
+                     or 0)
         cycles = [size for name, size in frame_groups(analobj.dataset) if 'cycle' in name]
         self.num_cycles = cycles.pop() if cycles else 1
         self.time_step = (scan_time / self.num_cycles)

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from brukerapi.dataset import LOAD_STAGES, Dataset
+from brukerapi.jcampdx import JCAMPDX
 
 from pvraw.api.analyzer import AffineAnalyzer, BaseAnalyzer, ScanInfoAnalyzer
 
@@ -97,8 +98,31 @@ class Scan(BaseAnalyzer):
         raise KeyError(f'RecoID:[{reco_id}] not found in ScanID:[{self.pvobj.path.name}]')
 
     def get_visu_pars(self, reco_id: int | None = None):
-        """The ``visu_pars`` of one reconstruction, as a `brukerapi` JCAMPDX."""
-        return self.get_dataset(reco_id).parameters['visu_pars']
+        """The ``visu_pars`` of one reconstruction, or None on legacy PV2/3 data."""
+        return self.get_dataset(reco_id).parameters.get('visu_pars')
+
+    def get_param_file(self, name: str):
+        """Read a scan-level JCAMP-DX file (``method``, ``acqp``, ``imnd``) directly.
+
+        Works even when a scan has no ``2dseq`` reconstruction (e.g. an MRS
+        scan storing ``fid``, ``ser``, or ``pdata/1/fid_proc.64`` only).
+        """
+        cache = getattr(self, '_scan_params', None)
+        if cache is None:
+            cache = {}
+            self._scan_params = cache
+        if name in cache:
+            return cache[name]
+        fp = self.pvobj.path / name
+        if not fp.exists() or not fp.is_file():
+            cache[name] = None
+            return None
+        try:
+            parsed = JCAMPDX(fp)
+        except Exception:
+            parsed = None
+        cache[name] = parsed
+        return parsed
 
     @property
     def info(self) -> ScanInfo:
