@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .base import BaseHelper, axis_labels, collapse_scale
+from .base import BaseHelper, axis_labels, collapse_scale, dataset_scale
 
 if TYPE_CHECKING:
     from ..analyzer import ScanInfoAnalyzer
@@ -30,8 +30,9 @@ class DataArray(BaseHelper):
 
         self.data_dtype = dtype
         self.axis_labels = axis_labels(dataset)
-        self.data_slope = collapse_scale(dataset.slope)
-        self.data_offset = collapse_scale(dataset.offset)
+        slope, offset = dataset_scale(dataset)
+        self.data_slope = collapse_scale(slope)
+        self.data_offset = collapse_scale(offset)
 
     def get_info(self):
         return {

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 class StudyToNifti(Study, BaseMethods):
     """public class docstring."""
     def __init__(self, path:Path,
-                 scale_mode: Literal['header', 'apply'] | None = None):
+                 scale_mode: Literal['header', 'apply', 'none'] | None = None):
         super().__init__(path)
         self.set_scale_mode(scale_mode)
         self._cache = {}
@@ -85,7 +85,7 @@ class StudyToNifti(Study, BaseMethods):
                             nifti1image: Nifti1Header,
                             scan_id: int, 
                             reco_id: int | None = None, 
-                            scale_mode: Literal['header', 'apply'] | None = None):
+                            scale_mode: Literal['header', 'apply', 'none'] | None = None):
         scale_mode = scale_mode or self.scale_mode
         scanobj = self.get_scan(scan_id=scan_id, 
                                 reco_id=reco_id)
@@ -97,7 +97,7 @@ class StudyToNifti(Study, BaseMethods):
     def get_nifti1image(self, 
                         scan_id: int, 
                         reco_id: int | None = None, 
-                        scale_mode: Literal['header', 'apply'] | None = None,
+                        scale_mode: Literal['header', 'apply', 'none'] | None = None,
                         subj_type: str | None = None, 
                         subj_position: str | None = None):
         scale_mode = scale_mode or self.scale_mode

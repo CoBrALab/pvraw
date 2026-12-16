@@ -8,7 +8,12 @@ from nibabel.nifti1 import Nifti1Image
 
 from pvraw.api.data import Scan
 from pvraw.api.helper import axis_labels
-from pvraw.api.helper.base import collapse_scale, normalized_axes
+from pvraw.api.helper.base import (
+    collapse_scale,
+    dataset_scale,
+    legacy_frame_layout,
+    normalized_axes,
+)
 from pvraw.lib.errors import UnexpectedError
 from pvraw.lib.subject_orient import ASSUMED_POSITION
 from pvraw.lib.utils import get_value
@@ -114,21 +119,29 @@ class BaseMethods:
         their Frame Groups, in the word type the scanner wrote (or scaled when
         ``scale_correction=True``, before Frame Group reshape and
         ``disk_reverse_slice_order`` flip), in the order its affine describes --
-        and names every axis (ADR 0002). All that is left is to put the slice
-        axis where the affine expects it.
+        and names every axis (ADR 0002). All that is left is to factor any
+        collapsed legacy PV2/3 frame axis and put the slice axis where the
+        affine expects it.
         """
         BaseMethods._ensure_image_data(scanobj, reco_id)
         dataset = scanobj.get_dataset(reco_id, with_data=True, scale=scale_correction)
         labels = axis_labels(dataset)
         dataarray = dataset.data
-        if dataarray.ndim > len(labels):
+        legacy_axes = legacy_frame_layout(dataset)
+        if legacy_axes is not None:
+            raw_len = len(dataset.dim_type)
+            fg_sizes = tuple(size for _, size in legacy_axes)
+            if dataarray.ndim == raw_len and int(np.prod(fg_sizes)) == dataarray.shape[-1]:
+                dataarray = dataarray.reshape(dataarray.shape[:-1] + fg_sizes, order='F')
+        if dataarray.ndim > len(labels) and all(s == 1 for s in dataarray.shape[len(labels):]):
             # the trailing size-1 placeholder axis of a frame-group-less reco
             dataarray = dataarray.reshape(dataarray.shape[:len(labels)])
         dataarray = BaseMethods._normalize_slice_axis(dataarray, labels)
+        slope, offset = dataset_scale(dataset)
         return {
             'data_array': dataarray,
-            'data_slope': collapse_scale(dataset.slope),
-            'data_offset': collapse_scale(dataset.offset),
+            'data_slope': collapse_scale(slope),
+            'data_offset': collapse_scale(offset),
             'axis_labels': labels
         }
 
@@ -189,8 +202,9 @@ class BaseMethods:
         # flip, and slice-axis swap (ADR 0002). Scalar 'header' scaling stays
         # in scl_slope/scl_inter; 'none' leaves stored values unscaled.
         props = scanobj.get_dataset(reco_id, with_data=False)
-        slope = collapse_scale(props.slope)
-        offset = collapse_scale(props.offset)
+        raw_slope, raw_offset = dataset_scale(props)
+        slope = collapse_scale(raw_slope)
+        offset = collapse_scale(raw_offset)
         bake_scale = (scale_mode != 'none'
                       and (scale_mode == 'apply'
                            or bool(np.ndim(slope))
@@ -231,11 +245,12 @@ class BaseMethods:
     def _assemble_nifti1image(scanobj: Scan,
                               dataobj: NDArray,
                               affine: NDArray,
-                              scale_mode: Literal['header', 'apply'] | None = None,
+                              scale_mode: Literal['header', 'apply', 'none'] | None = None,
                               axis_labels: list | None = None,
                               reco_id: int | None = None):
         BaseMethods._warn_if_complex(axis_labels)
         echo_axis = axis_labels.index('echo') if (axis_labels and 'echo' in axis_labels) else None
+        remaining_labels = axis_labels
         if not isinstance(dataobj, list) and echo_axis is not None and dataobj.shape[echo_axis] > 1:
             # BIDS emits one file per echo, so split the echo axis into separate
             # images. A single-echo FG_ECHO group is not multi-echo data and is
@@ -243,10 +258,23 @@ class BaseMethods:
             # fMRI cycles, movie/IR frames) collapse into a single 4D image below.
             dataobj = [np.take(dataobj, e, axis=echo_axis)
                        for e in range(dataobj.shape[echo_axis])]
+            remaining_labels = [lbl for i, lbl in enumerate(axis_labels) if i != echo_axis]
         if isinstance(dataobj, list):
-            # one image per echo; collapse any remaining frame axes to 4D
-            dataobj = [BaseMethods._flatten_frames(d) for d in dataobj]
-            niis = BaseMethods._assemble_msme(dataobj, affine)
+            if isinstance(affine, list) and len(affine) > 1:
+                # Both multi-echo and multi-slice-package: split each echo
+                # volume across slice packages instead of pairing package
+                # affines directly with echoes.
+                scaninfo = scanobj.get_scaninfo(reco_id) if reco_id is not None else scanobj.info
+                counts = scaninfo.slicepack['num_slices_each_pack']
+                pack_axis = (remaining_labels.index('slice')
+                             if (remaining_labels and 'slice' in remaining_labels) else 2)
+                niis = []
+                for echo_arr in dataobj:
+                    niis.extend(BaseMethods._assemble_ms(echo_arr, affine, counts, pack_axis=pack_axis))
+            else:
+                # one image per echo; collapse any remaining frame axes to 4D
+                dataobj = [BaseMethods._flatten_frames(d) for d in dataobj]
+                niis = BaseMethods._assemble_msme(dataobj, affine)
             return [BaseMethods.update_nifti1header(nifti1image=nii,
                                                     scanobj=scanobj,
                                                     reco_id=reco_id,
@@ -284,9 +312,7 @@ class BaseMethods:
     @staticmethod
     def _assemble_msme(dataobj: NDArray, affine: NDArray):
         if isinstance(affine, list):
-            if len(affine) == len(dataobj):
-                affines = affine
-            elif len(affine) == 1:
+            if len(affine) == 1:
                 affines = [affine[0] for _ in range(len(dataobj))]
             else:
                 affines = [affine[0] for _ in range(len(dataobj))]

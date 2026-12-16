@@ -38,7 +38,7 @@ def _open_scan(path: Path):
 class ScanToNifti(Scan, BaseMethods):
     def __init__(self,
                  path: Path | None = None,
-                 scale_mode: Literal['header', 'apply'] | None = None,
+                 scale_mode: Literal['header', 'apply', 'none'] | None = None,
                  **kwargs):
         """A scan, converted to NIfTI.
 
@@ -65,24 +65,18 @@ class ScanToNifti(Scan, BaseMethods):
                     scale_mode: Literal['header', 'apply', 'none'] | None = None):
         scale_mode = scale_mode or self.scale_mode
         scale_correction = scale_mode == 'apply'
-        if reco_id:
-            self.set_scaninfo(reco_id)
         return super().get_dataobj(scanobj = self,
                                    reco_id = reco_id,
                                    scale_correction = scale_correction)
 
     def get_data_dict(self, reco_id: int | None = None,
                       scale_correction: bool = False):
-        if reco_id:
-            self.set_scaninfo(reco_id)
         return super().get_data_dict(scanobj=self, reco_id=reco_id,
                                      scale_correction=scale_correction)
 
     def get_affine_dict(self, reco_id: int | None = None,
                         subj_type: str | None = None,
                         subj_position: str | None = None):
-        if reco_id:
-            self.set_scaninfo(reco_id)
         return super().get_affine_dict(scanobj = self,
                                        reco_id = reco_id,
                                        subj_type = subj_type,
@@ -91,13 +85,13 @@ class ScanToNifti(Scan, BaseMethods):
     def update_nifti1header(self,
                             nifti1obj: Nifti1Image,
                             reco_id: int | None = None,
-                            scale_mode: Literal['header', 'apply'] | None = None):
+                            scale_mode: Literal['header', 'apply', 'none'] | None = None):
         scale_mode = scale_mode or self.scale_mode
         return super().update_nifti1header(self, nifti1obj, reco_id, scale_mode)
 
     def get_nifti1image(self,
                         reco_id: int | None = None,
-                        scale_mode: Literal['header', 'apply'] | None = None,
+                        scale_mode: Literal['header', 'apply', 'none'] | None = None,
                         subj_type: str | None = None,
                         subj_position: str | None = None):
         scale_mode = scale_mode or self.scale_mode

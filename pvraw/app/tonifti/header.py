@@ -16,6 +16,19 @@ if TYPE_CHECKING:
     from pvraw.api.data import ScanInfo
 
 
+#: Frame-group axes whose 4th dimension is NOT elapsed time (parametric maps,
+#: fitted tensors, real/imag components, coil channels). Dividing total scan
+#: time by shape[3] would fabricate a bogus TR on pixdim[4] and slice_duration.
+_NON_TEMPORAL_AXES = frozenset({
+    'isa',
+    'dti',
+    'complex',
+    'coil',
+    'contrast_map',
+    'reconstruction',
+})
+
+
 class Header:
     info: ScanInfo
     scale_mode: int
@@ -24,7 +37,7 @@ class Header:
     def __init__(self, 
                  scaninfo: ScanInfo,
                  nifti1image: Nifti1Image,
-                 scale_mode: Literal['header', 'apply'] | None = None):
+                 scale_mode: Literal['header', 'apply', 'none'] | None = None):
         self.info = scaninfo
         self.scale_mode = 1 if scale_mode == 'header' else 0
         self.nifti1image = nifti1image
@@ -40,26 +53,47 @@ class Header:
         image = getattr(self.info, 'image', None)
         return isinstance(image, dict) and image.get('dim') == 3
 
+    def _is_non_temporal_4d(self) -> bool:
+        dataarray = getattr(self.info, 'dataarray', None)
+        if not isinstance(dataarray, dict):
+            return False
+        labels = dataarray.get('axis_labels')
+        if not labels:
+            return False
+        extra = [str(lbl).lower() for lbl in labels
+                 if str(lbl).lower() not in ('spatial', 'slice', 'echo')]
+        return any(lbl in _NON_TEMPORAL_AXES for lbl in extra)
+
     def _set_sliceorder(self):
         # 3D acquisitions phase-encode the k-axis partitions rather than acquiring
         # sequential 2D slices, so slice_code stays 0 (NIFTI_SLICE_UNKNOWN).
         if self._is_3d_acquisition():
             self.nifti1image.header['slice_code'] = 0
             return
-        # Bruker PVM_ObjOrderScheme -> NIfTI slice_code. Enum spellings are taken
-        # verbatim from the ParaVision installs: PV5.1 emits Sequential /
-        # Reverse_sequential / Interlaced, PV6.0.1 emits Sequential /
-        # Reverse_interlaced / Interlaced. Interlaced maps to NIFTI_SLICE_ALT_INC
-        # (even-first); the scheme name alone cannot distinguish ALT_INC from
-        # ALT_INC2 (odd-first), so slice-timing consumers should still cross-check
-        # the acquisition order. Anything unmapped (e.g. User_defined_slice_scheme)
-        # stays 0 = NIFTI_SLICE_UNKNOWN.
-        slice_code = {
-            'Sequential':         1,   # NIFTI_SLICE_SEQ_INC
-            'Reverse_sequential': 2,   # NIFTI_SLICE_SEQ_DEC
-            'Interlaced':         3,   # NIFTI_SLICE_ALT_INC
-            'Reverse_interlaced': 4,   # NIFTI_SLICE_ALT_DEC
-        }.get(self.info.slicepack['slice_order_scheme'], 0)
+        # Bruker PVM_ObjOrderScheme -> NIfTI slice_code.
+        # Reverse_interlaced acquires odd indices descending then even indices
+        # descending (e.g. N=8 -> [7,5,3,1,6,4,2,0] = ALT_DEC=4; N=5 ->
+        # [3,1,4,2,0] starting at N-2 = ALT_DEC2=6). When 2D disk_reverse_slice_order
+        # flips the slice axis (k' = N-1-k), the acquisition order flips as well:
+        # SEQ_INC<->SEQ_DEC, ALT_INC->ALT_DEC, ALT_DEC->ALT_INC, ALT_DEC2->ALT_INC2.
+        num_slices = self.nifti1image.shape[2] if self.nifti1image.ndim >= 3 else 0
+        odd_multi = num_slices >= 3 and (num_slices % 2 == 1)
+        is_reverse = bool(self.info.slicepack.get('reverse_slice_order', False))
+        if is_reverse:
+            scheme_map = {
+                'Sequential':         2,                      # NIFTI_SLICE_SEQ_DEC
+                'Reverse_sequential': 1,                      # NIFTI_SLICE_SEQ_INC
+                'Interlaced':         4,                      # NIFTI_SLICE_ALT_DEC
+                'Reverse_interlaced': 5 if odd_multi else 3,  # ALT_INC2 / ALT_INC
+            }
+        else:
+            scheme_map = {
+                'Sequential':         1,                      # NIFTI_SLICE_SEQ_INC
+                'Reverse_sequential': 2,                      # NIFTI_SLICE_SEQ_DEC
+                'Interlaced':         3,                      # NIFTI_SLICE_ALT_INC
+                'Reverse_interlaced': 6 if odd_multi else 4,  # ALT_DEC2 / ALT_DEC
+            }
+        slice_code = scheme_map.get(self.info.slicepack['slice_order_scheme'], 0)
 
         if slice_code == 0:
             warnings.warn(
@@ -93,7 +127,7 @@ class Header:
         # (The old cycle time_step = ScanTime/num_cycles is a per-cycle interval
         # that disagrees whenever a cycle spans more than one volume, and it only
         # ran when a cycle frame group was detected.)
-        if self.nifti1image.ndim >= 4:
+        if self.nifti1image.ndim >= 4 and not self._is_non_temporal_4d():
             scan_time = self.info.cycle.get('scan_time')
             num_volumes = self.nifti1image.shape[3]
             if isinstance(scan_time, (int, float, np.integer, np.floating)) \
