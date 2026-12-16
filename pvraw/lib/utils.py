@@ -431,6 +431,17 @@ def _stem_for(fname, modality, entities=None, **extra_entities):
     return '_'.join(parts)
 
 
+def _rebuild_nifti_preserving_scale(data, affine, header):
+    """Build a ``Nifti1Image`` while keeping scalar ``scl_slope``/``scl_inter``."""
+    from nibabel import Nifti1Image
+
+    slope, inter = header.get_slope_inter()
+    out = Nifti1Image(data, affine, header)
+    if slope is not None or inter is not None:
+        out.header.set_slope_inter(slope, inter)
+    return out
+
+
 def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, crop=None,
                                 scale_mode='header'):
     """Extract one complex part (``real``/``imag``/``mag``/``phase``) along the ``complex`` axis."""
@@ -465,8 +476,6 @@ def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, crop=None,
     niiobj = BaseMethods._assemble_nifti1image(
         scanobj, dataobj, affine, header_scale_mode, axis_labels=labels, reco_id=reco_id)
     if crop is not None:
-        from nibabel import Nifti1Image
-
         sl = slice(crop[0], crop[1])
         objs = niiobj if isinstance(niiobj, list) else [niiobj]
         cropped = []
@@ -475,7 +484,8 @@ def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, crop=None,
                 raise InvalidApproach(
                     f'Cannot crop volumes on a {o.ndim}D image (shape={o.shape}); '
                     'Start/End cropping requires a 4D volume axis.')
-            cropped.append(Nifti1Image(np.asarray(o.dataobj)[..., sl], o.affine, o.header))
+            cropped.append(_rebuild_nifti_preserving_scale(
+                np.asarray(o.dataobj)[..., sl], o.affine, o.header))
         niiobj = cropped if isinstance(niiobj, list) else cropped[0]
     return niiobj
 
@@ -685,8 +695,8 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                 'fieldmap', 'magnitude', 'magnitude1', 'magnitude2',
                 'phase1', 'phase2', 'phasediff'
             ):
-                import nibabel as nib
-                nii = nib.Nifti1Image(np.asarray(nii.dataobj)[..., 0], nii.affine, nii.header)
+                nii = _rebuild_nifti_preserving_scale(
+                    np.asarray(nii.dataobj)[..., 0], nii.affine, nii.header)
             chunk_label = str(i + 1).zfill(2) if len(chunks) > 1 else None
             current = _stem_for(fname, modality, entities=entities, chunk=chunk_label)
             # Validate ASL context BEFORE writing the NIfTI so a failing ASL scan

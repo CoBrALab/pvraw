@@ -397,6 +397,72 @@ def test_extract_complex_part_supports_mag_phase_crop_and_p1_scale_correction(mo
         utils._extract_complex_part_nifti(dset, 1, 2, 'mag', crop=[0, 1], scale_mode='none')
 
 
+def test_extract_complex_part_crop_and_squeeze_preserve_header_slope_inter_on_disk(monkeypatch, tmp_path):
+    """Round-trip disk check: cropping a complex part or squeezing a size-1 4th
+    axis must keep scalar scl_slope/scl_inter under scale_mode='header'."""
+    raw_arr = np.arange(1, 2 * 2 * 1 * 4 * 2 + 1, dtype=np.int16).reshape(2, 2, 1, 4, 2)
+
+    def fake_get_data_dict(scanobj, reco_id=None, scale_correction=False):
+        return {
+            'data_array': raw_arr,
+            'data_slope': 0.5,
+            'data_offset': 1.0,
+            'axis_labels': ['spatial', 'spatial', 'slice', 'cycle', 'complex'],
+        }
+
+    def fake_assemble(scanobj, dataobj, affine, scale_mode, axis_labels=None, reco_id=None):
+        img = nib.Nifti1Image(dataobj, affine)
+        img.header.set_data_dtype(dataobj.dtype)
+        if scale_mode == 'header':
+            img.header.set_slope_inter(0.5, 1.0)
+        return img
+
+    monkeypatch.setattr(BaseMethods, 'get_data_dict', staticmethod(fake_get_data_dict))
+    monkeypatch.setattr(BaseMethods, '_assemble_nifti1image', staticmethod(fake_assemble))
+
+    vp = _Params({'VisuCoreFrameType': ['REAL_IMAGE', 'IMAGINARY_IMAGE']})
+    dset = SimpleNamespace(
+        get_visu_pars=lambda s, r: vp,
+        get_frame_groups=lambda s, r: [('cycle', 4), ('complex', 2)],
+        _scan_bridge=lambda s, r: object(),
+        get_affine=lambda s, r: np.eye(4),
+    )
+
+    cropped = utils._extract_complex_part_nifti(dset, 1, 2, 'imag', crop=[1, 3], scale_mode='header')
+    assert cropped.header.get_slope_inter() == pytest.approx((0.5, 1.0))
+    out_path = tmp_path / 'cropped_imag.nii.gz'
+    cropped.to_filename(str(out_path))
+    reloaded = nib.load(str(out_path))
+    expected_scaled = raw_arr[:, :, :, 1:3, 1].astype(np.float64) * 0.5 + 1.0
+    assert reloaded.shape == (2, 2, 1, 2)
+    assert np.allclose(reloaded.get_fdata(), expected_scaled)
+    assert reloaded.dataobj.slope == pytest.approx(0.5)
+    assert reloaded.dataobj.inter == pytest.approx(1.0)
+
+    # Also verify single-volume 4D squeeze in build_bids_json preserves scl_slope/scl_inter.
+    fm_raw = np.array([[[[10], [20]], [[30], [40]]]], dtype=np.int16)  # shape (1, 2, 2, 1)
+    fm_img = nib.Nifti1Image(fm_raw, np.eye(4))
+    fm_img.header.set_data_dtype(np.int16)
+    fm_img.header.set_slope_inter(0.5, 1.0)
+    dset_fm = SimpleNamespace(
+        get_axis_labels=lambda s, r: ['spatial', 'spatial', 'slice', 'cycle'],
+        is_multi_echo=lambda s, r: False,
+        get_niftiobj=lambda s, r, crop=None, scale_mode='header': fm_img,
+        get_visu_pars=lambda s, r: _Params({'VisuCoreDataUnits': 'Hz'}),
+        save_json=lambda *args, **kwargs: None,
+    )
+    row = SimpleNamespace(
+        ScanID=1, RecoID=1, DataType='fmap', modality='fieldmap',
+        task=None, Start=0, End=1, Dir=str(tmp_path),
+    )
+    written = utils.build_bids_json(dset_fm, row, 'sub-01', None, entities={'subject': '01'})
+    reloaded_fm = nib.load(written[0])
+    assert reloaded_fm.shape == (1, 2, 2)
+    assert np.allclose(reloaded_fm.get_fdata(), fm_raw[..., 0].astype(np.float64) * 0.5 + 1.0)
+    assert reloaded_fm.dataobj.slope == pytest.approx(0.5)
+    assert reloaded_fm.dataobj.inter == pytest.approx(1.0)
+
+
 def test_build_bids_json_routes_mag_and_phase_complex_split_with_crop(monkeypatch, tmp_path):
     captured = []
 
