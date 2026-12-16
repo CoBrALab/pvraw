@@ -1,3 +1,4 @@
+import contextlib
 import os
 import re
 import warnings
@@ -19,13 +20,15 @@ def get_value(parameters, key, default=None):
 
     `default` matters as much as either: which parameters a file carries is
     ParaVision-version dependent, so a read a PV6 dataset satisfies can be
-    absent on PV5.1. Absence returns `default` rather than raising.
+    absent on PV5.1. Absence (missing key or empty ``<>``) returns `default`
+    rather than raising.
     """
     if parameters is None or key not in parameters:
         return default
     parameter = parameters.get_parameter(key)
     is_struct = str(getattr(parameter, 'val_str', '')).lstrip().startswith('(')
-    return unquote(parameter.nested if is_struct else parameter.value)
+    value = unquote(parameter.nested if is_struct else parameter.value)
+    return default if value is None else value
 
 
 def unquote(value):
@@ -319,22 +322,94 @@ def get_bids_ref_obj(ref_path, row):
     return ref
 
 
+def _uncropped_volume_count(dset, scan_id, reco_id, fallback_nvol, *,
+                            split_echo=False, split_complex=False):
+    """Total acquired volume count per output file BEFORE any Start/End cropping."""
+    if hasattr(dset, 'get_frame_groups'):
+        try:
+            groups = dset.get_frame_groups(scan_id, reco_id) or []
+        except Exception:
+            groups = []
+        if groups:
+            skip = set()
+            if split_echo:
+                skip.add('echo')
+            if split_complex:
+                skip.add('complex')
+            vol_sizes = [
+                int(size) for name, size in groups
+                if not re.search('slice', str(name), re.IGNORECASE)
+                and str(name).lower() not in skip
+            ]
+            if vol_sizes:
+                return int(np.prod(vol_sizes))
+    visu_pars = dset.get_visu_pars(scan_id, reco_id) if hasattr(dset, 'get_visu_pars') else None
+    desc = get_value(visu_pars, 'VisuFGOrderDesc')
+    if desc is not None and len(desc) > 0:
+        rows = desc if isinstance(desc[0], (list, tuple, np.ndarray)) else [desc]
+        skip_fg = {'FG_SLICE'}
+        if split_echo:
+            skip_fg.add('FG_ECHO')
+        if split_complex:
+            skip_fg.add('FG_COMPLEX')
+        vol_sizes = [int(r[0]) for r in rows if str(r[1]) not in skip_fg]
+        if vol_sizes:
+            return int(np.prod(vol_sizes))
+    nr = None
+    if hasattr(dset, 'get_method'):
+        try:
+            nr = get_value(dset.get_method(scan_id), 'PVM_NRepetitions')
+        except Exception:
+            nr = None
+    if nr is None and hasattr(dset, 'get_acqp'):
+        try:
+            nr = get_value(dset.get_acqp(scan_id), 'NR')
+        except Exception:
+            nr = None
+    if isinstance(nr, (int, float, np.number)) and not isinstance(nr, (bool, np.bool_)) and int(nr) >= 2:
+        return int(nr)
+    return fallback_nvol
+
+
+def _is_set_value(val):
+    """True when a datasheet field value is present (not None and not NaN)."""
+    if val is None:
+        return False
+    return not (isinstance(val, (float, np.floating)) and np.isnan(val))
+
+
 def func_volume_tr(dset, row, num_volumes):
     """BIDS func RepetitionTime (seconds): the wall-clock time between volumes.
 
-    For func this is ScanTime/num_volumes, which matches the NIfTI pixdim[4] and,
-    unlike the sequence VisuAcqRepetitionTime, is correct for multi-shot/segmented
-    or averaged EPI (where one volume spans several TRs). Returns None for non-func,
-    non-4D, or when ScanTime is unavailable -- those keep the sequence TR.
+    For func this is ScanTime/uncropped_num_volumes, which matches the NIfTI
+    pixdim[4] and, unlike the sequence VisuAcqRepetitionTime, is correct for
+    multi-shot/segmented or averaged EPI (where one volume spans several TRs).
+    Returns None for non-func, non-4D, or when ScanTime is unavailable -- those
+    keep the sequence TR.
     """
     if not re.search('func', str(row.DataType), re.IGNORECASE):
         return None
+    if _is_set_value(getattr(row, 'Start', None)) or _is_set_value(getattr(row, 'End', None)):
+        split_echo = False
+        if hasattr(dset, 'is_multi_echo'):
+            try:
+                split_echo = bool(dset.is_multi_echo(row.ScanID, row.RecoID))
+            except Exception:
+                split_echo = False
+        row_part = getattr(row, 'part', None)
+        split_complex = (
+            _is_set_value(row_part)
+            and str(row_part).strip().lower() in ('real', 'imag', 'mag', 'phase')
+        )
+        num_volumes = _uncropped_volume_count(
+            dset, row.ScanID, row.RecoID, num_volumes,
+            split_echo=split_echo, split_complex=split_complex)
     if not num_volumes or num_volumes < 2:
         return None
     scan_time = get_value(dset.get_visu_pars(row.ScanID, row.RecoID), 'VisuAcqScanTime')
-    if not isinstance(scan_time, (int, float)) or scan_time <= 0:
+    if not isinstance(scan_time, (int, float, np.number)) or isinstance(scan_time, (bool, np.bool_)) or scan_time <= 0:
         return None
-    return (scan_time / num_volumes) / 1000.0
+    return (float(scan_time) / num_volumes) / 1000.0
 
 
 def _stem_for(fname, modality, entities=None, **extra_entities):
@@ -356,8 +431,9 @@ def _stem_for(fname, modality, entities=None, **extra_entities):
     return '_'.join(parts)
 
 
-def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, scale_mode='header'):
-    """Extract one real/imag part along the ``complex`` axis without flattening them together."""
+def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, crop=None,
+                                scale_mode='header'):
+    """Extract one complex part (``real``/``imag``/``mag``/``phase``) along the ``complex`` axis."""
     from pvraw.api.helper.base import collapse_scale
     from pvraw.app.tonifti.base import BaseMethods
 
@@ -386,8 +462,22 @@ def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, scale_mode='
     dataobj = np.take(dataobj, part_idx, axis=complex_axis)
     labels.pop(complex_axis)
     affine = dset.get_affine(scan_id, reco_id)
-    return BaseMethods._assemble_nifti1image(
+    niiobj = BaseMethods._assemble_nifti1image(
         scanobj, dataobj, affine, header_scale_mode, axis_labels=labels, reco_id=reco_id)
+    if crop is not None:
+        from nibabel import Nifti1Image
+
+        sl = slice(crop[0], crop[1])
+        objs = niiobj if isinstance(niiobj, list) else [niiobj]
+        cropped = []
+        for o in objs:
+            if o.ndim < 4:
+                raise InvalidApproach(
+                    f'Cannot crop volumes on a {o.ndim}D image (shape={o.shape}); '
+                    'Start/End cropping requires a 4D volume axis.')
+            cropped.append(Nifti1Image(np.asarray(o.dataobj)[..., sl], o.affine, o.header))
+        niiobj = cropped if isinstance(niiobj, list) else cropped[0]
+    return niiobj
 
 
 def _write_parametric_volume(volume, affine, out_path):
@@ -432,7 +522,10 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                                                                 re.IGNORECASE)) else None
 
     if pd.notnull(row.Start) or pd.notnull(row.End):
-        crop = [int(row.Start), int(row.End)]
+        crop = [
+            int(row.Start) if pd.notnull(row.Start) else None,
+            int(row.End) if pd.notnull(row.End) else None,
+        ]
     else:
         crop = None
     modality = str(row.modality)
@@ -462,12 +555,14 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
     row_part = (str(row.part).strip().lower()
                 if (hasattr(row, 'part') and pd.notnull(row.part)) else None)
     axis_labels = dset.get_axis_labels(row.ScanID, row.RecoID)
-    is_complex_split = ('complex' in axis_labels and row_part in ('real', 'imag'))
+    is_complex_split = (
+        'complex' in axis_labels and row_part in ('real', 'imag', 'mag', 'phase')
+    )
 
     if dset.is_multi_echo(row.ScanID, row.RecoID):  # multi_echo
         if is_complex_split:
             nii_objs = _extract_complex_part_nifti(
-                dset, row.ScanID, row.RecoID, row_part, scale_mode=scale_mode)
+                dset, row.ScanID, row.RecoID, row_part, crop=crop, scale_mode=scale_mode)
         else:
             nii_objs = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
         if not isinstance(nii_objs, list):
@@ -479,10 +574,16 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
             written.append(f'{output_path}.nii.gz')
             nslices = nii.shape[2] if nii.ndim >= 3 else 1
             nvol = nii.shape[3] if nii.ndim >= 4 else 1
+            uncropped_nvol = (
+                _uncropped_volume_count(
+                    dset, row.ScanID, row.RecoID, nvol,
+                    split_echo=True, split_complex=is_complex_split)
+                if crop is not None else nvol
+            )
             dset.save_json(row.ScanID, row.RecoID, currentFileName, dir=row.Dir,
                            metadata=ref, condition=['me', echo], task_name=task_name,
                            num_slices=nslices,
-                           repetition_time=func_volume_tr(dset, row, nvol))
+                           repetition_time=func_volume_tr(dset, row, uncropped_nvol))
     elif re.fullmatch(r'(?:T1|T2|T2star)map', modality):
         # A parametric map is one volume of an ISA fit, not the whole stack, and
         # BIDS states T1map/T2map/T2starmap "In seconds (s)" while ParaVision fits
@@ -538,16 +639,16 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
     else:
         if is_complex_split:
             niiobj = _extract_complex_part_nifti(
-                dset, row.ScanID, row.RecoID, row_part, scale_mode=scale_mode)
+                dset, row.ScanID, row.RecoID, row_part, crop=crop, scale_mode=scale_mode)
         else:
             niiobj = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
         condition_override = None
         # Bruker FieldMap dual-frame reconstructions (PV5.1 ['Hz', 'a.u.'] or
-        # PV6+ 2-echo magnitude pdata/2) split across FG_ECHO into a 2-element
-        # list of 3D volumes. Pick the matching volume for fieldmap / magnitude
-        # / magnitude1 / magnitude2 rather than emitting invalid chunk-01/-02.
+        # PV6+ 2-echo magnitude/phase pdata/2) split across FG_ECHO into a
+        # 2-element list of 3D volumes. Pick the matching volume rather than
+        # emitting invalid chunk-01/-02.
         if isinstance(niiobj, list) and len(niiobj) == 2 and modality in (
-            'fieldmap', 'magnitude', 'magnitude1', 'magnitude2'
+            'fieldmap', 'magnitude', 'magnitude1', 'magnitude2', 'phase1', 'phase2'
         ):
             if modality == 'fieldmap':
                 niiobj = niiobj[0]
@@ -565,10 +666,10 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                     # PV6+ 2-echo pure-magnitude companion reco: echo 1 (higher SNR).
                     niiobj = niiobj[0]
                     condition_override = ['me', 0]
-            elif modality == 'magnitude1':
+            elif modality in ('magnitude1', 'phase1'):
                 niiobj = niiobj[0]
                 condition_override = ['me', 0]
-            elif modality == 'magnitude2':
+            elif modality in ('magnitude2', 'phase2'):
                 niiobj = niiobj[1]
                 condition_override = ['me', 1]
 
@@ -579,9 +680,10 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
         chunks = niiobj if isinstance(niiobj, list) else [niiobj]
         for i, nii in enumerate(chunks):
             # Squeeze a trailing size-1 4th axis left by single-volume cropping on
-            # 3D fieldmap/magnitude images.
+            # 3D fieldmap/magnitude/phase images.
             if nii.ndim == 4 and nii.shape[3] == 1 and modality in (
-                'fieldmap', 'magnitude', 'magnitude1', 'magnitude2'
+                'fieldmap', 'magnitude', 'magnitude1', 'magnitude2',
+                'phase1', 'phase2', 'phasediff'
             ):
                 import nibabel as nib
                 nii = nib.Nifti1Image(np.asarray(nii.dataobj)[..., 0], nii.affine, nii.header)
@@ -591,7 +693,7 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
             # never leaves an orphan .nii.gz on disk without aslcontext.tsv / JSON.
             asl_extra = None
             if re.fullmatch('asl', modality, re.IGNORECASE):
-                asl_extra = _write_asl_context(dset, row, current, nii)
+                asl_extra = _write_asl_context(dset, row, current, nii, crop=crop)
 
             nii.to_filename(os.path.join(row.Dir, f'{current}.nii.gz'))
             written.append(os.path.join(row.Dir, f'{current}.nii.gz'))
@@ -614,16 +716,22 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
             # SliceTiming length check inside save_json).
             num_slices = nii.shape[2] if nii.ndim >= 3 else 1
             nvol = nii.shape[3] if nii.ndim >= 4 else 1
+            uncropped_nvol = (
+                _uncropped_volume_count(
+                    dset, row.ScanID, row.RecoID, nvol,
+                    split_echo=False, split_complex=is_complex_split)
+                if crop is not None else nvol
+            )
             dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir,
                            metadata=ref, condition=condition,
                            task_name=task_name, intended_for=intended_for,
                            num_slices=num_slices,
-                           repetition_time=func_volume_tr(dset, row, nvol),
+                           repetition_time=func_volume_tr(dset, row, uncropped_nvol),
                            extra=asl_extra)
     return written
 
 
-def _write_asl_context(dset, row, stem, nii):
+def _write_asl_context(dset, row, stem, nii, crop=None):
     """Write ``<stem>_aslcontext.tsv`` and return the ASL sidecar fields.
 
     The context file must have exactly one row per written volume: the validator's
@@ -640,6 +748,8 @@ def _write_asl_context(dset, row, stem, nii):
     if types is None:
         raise InvalidValueInField(
             f'ScanID:[{row.ScanID}] is labelled asl but declares no control/label axis.')
+    if crop is not None:
+        types = types[slice(crop[0], crop[1])]
     if len(types) != n_volumes:
         raise InvalidValueInField(
             f'ScanID:[{row.ScanID}] resolved {len(types)} ASL volume types for '
@@ -655,11 +765,17 @@ def _write_asl_context(dset, row, stem, nii):
 
     return asl.sidecar_fields(str(get_value(method, 'Method') or ''), method,
                               visu_pars, types,
-                              n_slices=nii.shape[2] if nii.ndim >= 3 else 1)
+                              n_slices=nii.shape[2] if nii.ndim >= 3 else 1,
+                              crop=crop)
 
 
 def encdir_code_converter(enc_param):
-    # for PV 5.1, #TODO: incompleted code.
+    """Convert a PV5.1 ``VisuAcqImagePhaseEncDir`` code to a PV6-style axis list.
+
+    ``row_col_dir`` (2D CSI), ``row_col_slice_dir`` (3D CSI), and
+    ``no_phase_dir`` (SVS / unencoded) have no single phase-encoding axis;
+    returning ``[]`` omits ``PhaseEncodingAxis`` without raising.
+    """
     if enc_param == 'col_dir':
         return ['read_enc', 'phase_enc']
     elif enc_param == 'row_dir':
@@ -668,6 +784,8 @@ def encdir_code_converter(enc_param):
         return ['read_enc', 'phase_enc', 'slice_enc']
     elif enc_param == 'row_slice_dir':
         return ['phase_enc', 'read_enc', 'slice_enc']
+    elif enc_param in ('row_col_dir', 'row_col_slice_dir', 'no_phase_dir'):
+        return []
     else:
         raise InvalidValueInField(ERROR_MESSAGES['PhaseEncDir'])
 
@@ -708,10 +826,24 @@ def save_meta_files(study, args, scan_id, reco_id, output_fname, written=None):
         except Exception:
             is_me = False
 
+    is_derived_reco = False
+    if hasattr(study, 'get_frame_groups'):
+        try:
+            from . import derived
+
+            is_derived_reco = derived.is_derived(study.get_frame_groups(scan_id, reco_id))
+        except Exception:
+            is_derived_reco = False
+    if not is_derived_reco and hasattr(study, 'get_visu_pars'):
+        with contextlib.suppress(Exception):
+            vp = study.get_visu_pars(scan_id, reco_id)
+            if str(get_value(vp, 'VisuSeriesTypeId') or '').strip().upper() == 'DERIVED_DTI':
+                is_derived_reco = True
+
     for idx, (stem, nii) in enumerate(entries):
         nvol = nii.shape[3] if (nii is not None and nii.ndim >= 4) else None
         nslices = nii.shape[2] if (nii is not None and nii.ndim >= 3) else None
-        if re.search('dti', method, re.IGNORECASE):
+        if re.search('dti', method, re.IGNORECASE) and not is_derived_reco:
             bkwargs = {'reco_id': reco_id}
             if nvol is not None:
                 bkwargs['num_volumes'] = nvol

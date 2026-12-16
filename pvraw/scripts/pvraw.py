@@ -189,22 +189,31 @@ def main():
                 avail = study.avail_reco_id.get(scan_id) or []
                 scanname = str(get_value(study.get_acqp(scan_id), 'ACQ_scan_name'))
                 scanname = scanname.replace(' ', '-')
-                if study.is_mrs(scan_id):
-                    sources = study.get_mrs_sources(scan_id)
-                    if sources['primary'] is None:
-                        print(f'Skipped (no loadable MRS data): ScanID:{scan_id}')
-                        continue
-                    rid = sources['reco_id'] or (avail[0] if avail else 1)
-                    output_fname = f'{output}-{str(scan_id).zfill(2)}-{rid}-{scanname}'
-                    try:
-                        study.save_mrs(scan_id, output_fname, reco_id=rid)
-                        print(f'NIfTI-MRS file is generated... [{output_fname}]')
-                        if sources['reference'] is not None:
-                            ref_fname = f'{output_fname}_mrsref'
-                            study.save_mrs(scan_id, ref_fname, reco_id=rid, is_ref=True)
-                            print(f'NIfTI-MRS reference is generated... [{ref_fname}]')
-                    except Exception as e:
-                        report_conversion_error(scan_id, rid, e)
+                if _is_mrs_scan(study, scan_id):
+                    if args.scanid:
+                        mrs_targets = []
+                        for req_rid in args.recoid:
+                            _src = study.get_mrs_sources(scan_id, reco_id=req_rid)
+                            if _src['primary'] is None:
+                                print(f'Skipped (no loadable MRS data): ScanID:{scan_id}, RecoID:{req_rid}')
+                                continue
+                            mrs_targets.append((_src['reco_id'] or req_rid, _src))
+                    else:
+                        mrs_targets = _collect_mrs_entries(study, scan_id)
+                        if not mrs_targets:
+                            print(f'Skipped (no loadable MRS data): ScanID:{scan_id}')
+                            continue
+                    for rid, sources in mrs_targets:
+                        output_fname = f'{output}-{str(scan_id).zfill(2)}-{rid}-{scanname}'
+                        try:
+                            study.save_mrs(scan_id, output_fname, reco_id=rid)
+                            print(f'NIfTI-MRS file is generated... [{output_fname}]')
+                            if sources['reference'] is not None:
+                                ref_fname = f'{output_fname}_mrsref'
+                                study.save_mrs(scan_id, ref_fname, reco_id=rid, is_ref=True)
+                                print(f'NIfTI-MRS reference is generated... [{ref_fname}]')
+                        except Exception as e:
+                            report_conversion_error(scan_id, rid, e)
                     continue
                 if not avail:
                     continue
@@ -262,7 +271,29 @@ def main():
                     mkdir(subj_path)
                     sess_path = os.path.join(subj_path, f'ses-{study.session_id}')
                     mkdir(sess_path)
-                    for scan_id, recos in study.avail_reco_id.items():
+                    all_scans = sorted(set(study.avail_reco_id) | set(study.avail_scan_id))
+                    for scan_id in all_scans:
+                        recos = study.avail_reco_id.get(scan_id) or []
+                        if _is_mrs_scan(study, scan_id):
+                            mrs_entries = _collect_mrs_entries(study, scan_id)
+                            if not mrs_entries:
+                                print(f'Skipped (no loadable MRS data): ScanID:{scan_id}')
+                                continue
+                            output_path = os.path.join(sess_path, 'mrs')
+                            mkdir(output_path)
+                            filename = f'sub-{study.subj_id}_ses-{study.session_id}_{str(scan_id).zfill(2)}'
+                            for rid, sources in mrs_entries:
+                                mrs_stem = f'{filename}_reco-{str(rid).zfill(2)}'
+                                try:
+                                    study.save_mrs(scan_id, mrs_stem, dir=output_path, reco_id=rid)
+                                    if sources['reference'] is not None:
+                                        study.save_mrs(scan_id, f'{mrs_stem}_mrsref',
+                                                       dir=output_path, reco_id=rid, is_ref=True)
+                                except Exception as e:
+                                    report_conversion_error(scan_id, rid, e)
+                            continue
+                        if not recos:
+                            continue
                         method = scanMethod(study, scan_id)
                         if method is None:
                             # A scan can carry reconstruction data (2dseq) without a
@@ -364,7 +395,7 @@ def main():
                 all_scan_ids = sorted(set(dset.avail_scan_id) | set(dset.avail_reco_id))
                 for scan_id in all_scan_ids:
                     recos = dset.avail_reco_id.get(scan_id) or []
-                    if dset.is_mrs(scan_id):
+                    if _is_mrs_scan(dset, scan_id):
                         from ..lib import mrs as _mrs
 
                         method_obj = dset.get_method(scan_id)
@@ -372,28 +403,9 @@ def main():
                         # Prefer per-reco fid_proc.64 when present; otherwise emit one
                         # scan-level entry (pv2tsdata / fid / ser / rawdata.job0) so
                         # multi-reco 2dseq folders do not duplicate the raw FID.
-                        mrs_entries = []
-                        for _rid in recos:
-                            _src = dset.get_mrs_sources(scan_id, reco_id=_rid)
-                            if _src['source_type'] == 'fid_proc':
-                                mrs_entries.append((_rid, _src))
-                        if not mrs_entries:
-                            _src = dset.get_mrs_sources(scan_id)
-                            if _src['primary'] is not None:
-                                mrs_entries.append((_src['reco_id'] or (recos[0] if recos else 1), _src))
-                            else:
-                                probe_errors = _src.get('probe_errors') or []
-                                reason = (
-                                    '; '.join(f'{name}: {err}' for name, err in probe_errors)
-                                    if probe_errors else 'no MRS binary file found'
-                                )
-                                warnings.warn(
-                                    f'ScanID:[{scan_id}] is an MRS scan with no loadable source '
-                                    f'({reason}); skipping.',
-                                    UserWarning,
-                                )
+                        mrs_entries = _collect_mrs_entries(dset, scan_id, warn_missing=True)
                         for _rid, _src in mrs_entries:
-                            vp = dset.get_visu_pars(scan_id, _rid) if _rid in recos else None
+                            vp = _read_visu_pars_any(dset, scan_id, _rid)
                             suffix = _mrs.classify_mrs(method_obj, acqp_obj, vp, is_ref=False)
                             nuc = _mrs.nucleus_label(method_obj, acqp_obj, vp)
                             base_row = dict(zip(Headers, [rawdata, subj_id, sess_id, scan_id, _rid, 'mrs']))
@@ -409,8 +421,18 @@ def main():
                         continue
                     if not recos:
                         continue
+                    from ..lib import bids as _bids
+
+                    # Guard non-MRI modalities (PV360 PET/CT) BEFORE checking for an
+                    # MRI method file: PET/CT scans use configscan/acqp/reco +
+                    # visu_pars and may carry no MRI method file (FILE_FORMAT.md §13.4).
+                    non_mri_recos = {
+                        _rid for _rid in recos
+                        if _bids.is_non_mri_modality(dset.get_visu_pars(scan_id, _rid))
+                    }
+
                     method = scanMethod(dset, scan_id)
-                    if method is None:
+                    if method is None and not non_mri_recos:
                         # Reconstruction data with no method file (e.g. an
                         # adjustment/reference scan): can't be classified, so skip
                         # it rather than fail on the method lookup below.
@@ -423,32 +445,31 @@ def main():
                     # (sourcedata/) rather than failing FIELDMAP_WITHOUT_MAGNITUDE_FILE.
                     scan_fmap_has_hz = False
                     scan_fmap_has_mag = False
-                    if assignDataType(method) == 'fmap':
-                        from ..lib import bids as _bids_scan
-
+                    if method is not None and assignDataType(method) == 'fmap':
                         for _rid in recos:
                             _vp = dset.get_visu_pars(scan_id, _rid)
                             _fg = dset.get_frame_groups(scan_id, _rid)
-                            _sfxs = [m for m, _, _ in _bids_scan.fieldmap_plan(_vp, _fg)]
+                            _sfxs = [m for m, _, _ in _bids.fieldmap_plan(_vp, _fg)]
                             if 'fieldmap' in _sfxs:
                                 scan_fmap_has_hz = True
                             if any(s.startswith('magnitude') for s in _sfxs):
                                 scan_fmap_has_mag = True
 
                     for reco_id in recos:
+                        if method is None and reco_id not in non_mri_recos:
+                            warnings.warn(f'ScanID:[{scan_id}] has no method file; skipping.')
+                            continue
                         dataset = dset.study.get_scan(scan_id).get_dataset(reco_id)
                         visu_pars = dset.get_visu_pars(scan_id, reco_id)
                         if (dset._get_dim_info(visu_pars, dataset=dataset)[1] == 'spatial_only'
                                 and not is_localizer(dset, scan_id, reco_id)):
-                            from ..lib import bids as _bids
-
                             groups = dset.get_frame_groups(scan_id, reco_id)
                             derived_map = None
                             dti_map_list = []
 
                             # Guard non-MRI modalities (PV360 PET/CT) so they are
                             # never misclassified as MRI while BIDS pet/ is deferred.
-                            if _bids.is_non_mri_modality(visu_pars):
+                            if reco_id in non_mri_recos or _bids.is_non_mri_modality(visu_pars):
                                 mod_id = get_value(visu_pars, 'VisuInstanceModality')
                                 datatype = 'etc'
                                 warnings.warn(
@@ -509,7 +530,8 @@ def main():
 
                             if datatype == 'func':
                                 item['task'] = bidsTaskLabel(visu_pars)
-                            claims.setdefault((subj_id, sess_id, datatype, method, item.get('task')),
+                            claim_method = method or str(get_value(visu_pars, 'VisuInstanceModality') or '')
+                            claims.setdefault((subj_id, sess_id, datatype, claim_method, item.get('task')),
                                               set()).add(rawdata)
 
                             rows_to_add = []
@@ -553,7 +575,8 @@ def main():
                             # part-real / part-imag rows) when allowed by the BIDS schema.
                             parts = _bids.complex_parts(visu_pars, groups) if datatype != 'etc' else []
                             for row_item in rows_to_add:
-                                mod_sfx = row_item.get('modality') or _bids.default_suffix(datatype, method)
+                                mod_sfx = (row_item.get('modality')
+                                           or (_bids.default_suffix(datatype, method) if method else None))
                                 if parts and mod_sfx and _bids.entity_allowed(datatype, mod_sfx, 'part'):
                                     for p_label in parts:
                                         p_row = dict(row_item)
@@ -761,6 +784,77 @@ def main():
         writeParticipantTables(root_path, participant_rows, session_rows, scan_rows)
     else:
         parser.print_help()
+
+
+def _pdata_reco_ids(dset, scan_id):
+    """Sorted numbered PROCNO directories under ``pdata/`` (even without ``2dseq``)."""
+    recos = set(dset.avail_reco_id.get(scan_id) or ())
+    with contextlib.suppress(Exception):
+        pdata = dset.study.get_scan(scan_id).pvobj.path / 'pdata'
+        if pdata.exists() and pdata.is_dir():
+            for child in pdata.iterdir():
+                if child.is_dir() and child.name.isdigit():
+                    recos.add(int(child.name))
+    return sorted(recos)
+
+
+def _read_visu_pars_any(dset, scan_id, reco_id):
+    """Read ``visu_pars`` for ``(scan_id, reco_id)``, even when ``2dseq`` is absent."""
+    recos = dset.avail_reco_id.get(scan_id) or []
+    if reco_id in recos:
+        with contextlib.suppress(Exception):
+            return dset.get_visu_pars(scan_id, reco_id)
+    with contextlib.suppress(Exception):
+        from brukerapi.jcampdx import JCAMPDX
+
+        vp_path = dset.study.get_scan(scan_id).pvobj.path / 'pdata' / str(int(reco_id)) / 'visu_pars'
+        if vp_path.exists() and vp_path.is_file():
+            return JCAMPDX(vp_path)
+    return None
+
+
+def _is_mrs_scan(dset, scan_id):
+    """True when ``scan_id`` is an MRS scan, checking ``pdata/*/visu_pars`` if ``2dseq`` is absent."""
+    if dset.is_mrs(scan_id):
+        return True
+    if not (dset.avail_reco_id.get(scan_id) or []):
+        from ..lib import mrs as _mrs
+
+        for rid in _pdata_reco_ids(dset, scan_id):
+            vp = _read_visu_pars_any(dset, scan_id, rid)
+            if vp is not None and _mrs.is_mrs_scan(
+                method=dset.get_method(scan_id),
+                acqp=dset.get_acqp(scan_id),
+                visu_pars=vp,
+            ):
+                return True
+    return False
+
+
+def _collect_mrs_entries(dset, scan_id, warn_missing=False):
+    """Return ``[(reco_id, sources), ...]`` for an MRS scan across ``pdata/`` and scan root."""
+    pdata_recos = _pdata_reco_ids(dset, scan_id)
+    entries = []
+    for rid in pdata_recos:
+        src = dset.get_mrs_sources(scan_id, reco_id=rid)
+        if src['source_type'] == 'fid_proc':
+            entries.append((rid, src))
+    if not entries:
+        src = dset.get_mrs_sources(scan_id)
+        if src['primary'] is not None:
+            entries.append((src['reco_id'] or (pdata_recos[0] if pdata_recos else 1), src))
+        elif warn_missing:
+            probe_errors = src.get('probe_errors') or []
+            reason = (
+                '; '.join(f'{name}: {err}' for name, err in probe_errors)
+                if probe_errors else 'no MRS binary file found'
+            )
+            warnings.warn(
+                f'ScanID:[{scan_id}] is an MRS scan with no loadable source '
+                f'({reason}); skipping.',
+                UserWarning,
+            )
+    return entries
 
 
 def id_list(text):
@@ -1438,10 +1532,14 @@ def completeFieldsCreateFolders (df, filtered_dset, dset, multi_session, root_pa
             if hasattr(row, col):
                 val = getattr(row, col)
                 if pd.notnull(val):
-                    bids_validation(df, i, col, val, 64)
-                    # BIDS integer indices (inv/flip) drop float '.0' from CSV parsing.
-                    if col in ('inv', 'flip') and isinstance(val, (int, float)) and float(val).is_integer():
+                    # BIDS integer indices (inv/flip) drop float '.0' from CSV parsing
+                    # before validation so sparse numeric columns do not fail on '.'.
+                    if (col in ('inv', 'flip')
+                            and isinstance(val, (int, float, np.integer, np.floating))
+                            and not isinstance(val, (bool, np.bool_))
+                            and float(val).is_integer()):
                         val = str(int(val))
+                    bids_validation(df, i, col, val, 64)
                     entities[ent] = val
 
         rel_dir, prefix = bids.build_prefix(entities, row.DataType)

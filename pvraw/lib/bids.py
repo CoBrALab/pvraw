@@ -268,13 +268,16 @@ def datatype_of_method(method_name):
 def fieldmap_plan(visu_pars, frame_groups, has_hz_sibling=False):
     """Return ``[(suffix, start, end), ...]`` rows for a Bruker FieldMap reco.
 
-    Bruker FieldMap reconstructions come in three layouts across PV5.1-PV360:
+    Bruker FieldMap reconstructions come in four layouts across PV5.1-PV360:
     1. PV5.1 dual-frame ``['Hz', 'a.u.']`` (2 volumes: B0 map + magnitude) ->
        ``[('fieldmap', None, None), ('magnitude', None, None)]`` (selected by
        volume index from the split list, without cropping Z).
     2. PV6/PV7/PV360 single 3D B0 map (``VisuCoreDataUnits = 'Hz'/'rad/s'/'T'``) ->
        ``[('fieldmap', None, None)]``.
-    3. Separate magnitude reco (``VisuCoreDataUnits = None/'a.u.'``):
+    3. Phase reco (``VisuCoreFrameType == 'PHASE_IMAGE'``): 2 echoes ->
+       ``[('phase1', None, None), ('phase2', None, None)]``; single volume ->
+       ``[('phasediff', None, None)]``.
+    4. Separate magnitude reco (``VisuCoreDataUnits = None/'a.u.'``):
        when the same scan also carries a Hz ``fieldmap`` reco
        (``has_hz_sibling=True``), emit ``[('magnitude', None, None)]`` to
        satisfy BIDS Case 3 (``FIELDMAP_WITHOUT_MAGNITUDE_FILE``); otherwise 2
@@ -294,6 +297,18 @@ def fieldmap_plan(visu_pars, frame_groups, has_hz_sibling=False):
         return [('fieldmap', None, None), ('magnitude', None, None)]
     if units_seq and _bids_fieldmap_units(units_seq[0]) is not None:
         return [('fieldmap', None, None)]
+
+    raw_ft = get_value(visu_pars, 'VisuCoreFrameType')
+    ft_seq = (
+        [str(x).strip().upper() for x in raw_ft]
+        if (isinstance(raw_ft, (list, tuple)) or hasattr(raw_ft, '__array__'))
+        else ([str(raw_ft).strip().upper()] if raw_ft is not None else [])
+    )
+    if ft_seq and all(ft == 'PHASE_IMAGE' for ft in ft_seq):
+        if n_echo == 2:
+            return [('phase1', None, None), ('phase2', None, None)]
+        return [('phasediff', None, None)]
+
     if has_hz_sibling:
         return [('magnitude', None, None)]
     if n_echo == 2:
@@ -324,10 +339,10 @@ def predict_conversion(method, visu_pars, frame_groups, acqp=None):
     reconstruction splits into multiple suffixes (e.g. PV5.1 fieldmap+magnitude
     or 2-echo magnitude1+magnitude2), or the single suffix when unambiguous.
     """
+    if is_non_mri_modality(visu_pars):
+        return None
     method_name = get_value(method, 'Method') or get_value(acqp, 'ACQ_method')
     if method_name is None or is_localizer_protocol(visu_pars, acqp=acqp):
-        return None
-    if is_non_mri_modality(visu_pars):
         return None
     from . import mrs
 

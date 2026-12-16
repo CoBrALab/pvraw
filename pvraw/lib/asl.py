@@ -39,18 +39,58 @@ _CASL_COMMENT = 'CASL'
 CONTROL, LABEL = 'control', 'label'
 
 
-def _elements(visu_pars):
+def _dep_span(visu_pars, fg_row, param_name):
+    """Return ``((vals_start, count), claimed)`` for ``param_name`` on ``fg_row``.
+
+    Reads ``VisuGroupDepVals`` per FILE_FORMAT.md §7.4: each ``VisuFGOrderDesc``
+    row ``(len, groupId, comment, depStart, depCnt)`` indexes into
+    ``VisuGroupDepVals[depStart : depStart + depCnt]``, whose entries
+    ``(name, valsStart)`` give the starting offset inside ``name`` for that
+    group's ``len`` elements.
+
+    ``claimed`` is True when ``VisuGroupDepVals`` is present and lists
+    ``param_name`` on any group (so a group that does not declare it must not
+    borrow another group's slice).
+    """
+    dep_vals = get_value(visu_pars, 'VisuGroupDepVals')
+    if dep_vals is None or len(dep_vals) == 0:
+        return None, False
+    dep_rows = dep_vals if isinstance(dep_vals[0], (list, tuple, np.ndarray)) else [dep_vals]
+    if len(fg_row) >= 5:
+        dep_start, dep_cnt = int(fg_row[3]), int(fg_row[4])
+        for entry in dep_rows[dep_start:min(dep_start + dep_cnt, len(dep_rows))]:
+            if len(entry) >= 2 and str(entry[0]) == param_name:
+                return (int(entry[1]), int(fg_row[0])), True
+    claimed = any(len(entry) >= 1 and str(entry[0]) == param_name for entry in dep_rows)
+    return None, claimed
+
+
+def _elements(visu_pars, fg_row=None):
     comments = get_value(visu_pars, 'VisuFGElemComment')
-    return [] if comments is None else [str(c) for c in np.atleast_1d(comments)]
+    if comments is None:
+        return []
+    items = [str(c) for c in np.atleast_1d(comments)]
+    if fg_row is not None:
+        span, claimed = _dep_span(visu_pars, fg_row, 'VisuFGElemComment')
+        if span is not None:
+            start, count = span
+            return items[start:start + count]
+        if claimed:
+            return []
+    return items
+
+
+def _fg_rows(visu_pars):
+    """All ``VisuFGOrderDesc`` rows as a list, or ``[]`` when absent."""
+    desc = get_value(visu_pars, 'VisuFGOrderDesc')
+    if desc is None or len(desc) == 0:
+        return []
+    return list(desc) if isinstance(desc[0], (list, tuple, np.ndarray)) else [desc]
 
 
 def _axes(visu_pars):
     """``[(name, size), ...]`` for the frame groups that make volumes."""
-    desc = get_value(visu_pars, 'VisuFGOrderDesc')
-    if desc is None:
-        return []
-    rows = desc if isinstance(desc[0], (list, tuple)) else [desc]
-    return [(str(r[1]), int(r[0])) for r in rows if str(r[1]) != _SLICE_GROUP]
+    return [(str(r[1]), int(r[0])) for r in _fg_rows(visu_pars) if str(r[1]) != _SLICE_GROUP]
 
 
 def _fair_condition(comment):
@@ -86,22 +126,22 @@ def labelling_axis(visu_pars):
     axes of the same length (PV7 scan 16 is slice=2, irmode=2), and guessing
     between them would silently invert the perfusion signal.
     """
-    axes = _axes(visu_pars)
-    elements = _elements(visu_pars)
-    if not axes or not elements:
+    vol_rows = [r for r in _fg_rows(visu_pars) if str(r[1]) != _SLICE_GROUP]
+    if not vol_rows:
         return None
 
-    desc = get_value(visu_pars, 'VisuFGOrderDesc')
-    rows = desc if isinstance(desc[0], (list, tuple)) else [desc]
-    comments = {str(r[1]): (str(r[2]) if r[2] is not None else '') for r in rows}
-
-    for position, (name, size) in enumerate(axes):
+    for position, row in enumerate(vol_rows):
+        name, size = str(row[1]), int(row[0])
+        comment = str(row[2]) if len(row) > 2 and row[2] is not None else ''
         if name == _FAIR_AXIS:
             resolver = _fair_condition
-        elif name == 'FG_MOVIE' and _CASL_COMMENT in comments.get(name, ''):
+        elif name == 'FG_MOVIE' and _CASL_COMMENT in comment:
             resolver = _casl_condition
         else:
             continue
+        elements = _elements(visu_pars, fg_row=row)
+        if not elements:
+            return None
         if len(elements) != size:
             raise InvalidValueInField(
                 f'ASL labelling axis {name} declares {size} elements but '
@@ -134,21 +174,30 @@ def labeling_type(method):
 def is_paired_asl(method_name, method, visu_pars):
     """True when the scan is a paired label/control ASL acquisition.
 
-    Single-mode FAIR (``SELECTIVE`` or ``NONSELECTIVE``, with no ``FG_IRMODE``
-    axis) cannot form a BIDS ``aslcontext.tsv`` and must not be routed to
-    ``perf/asl``. When ``VisuFGOrderDesc`` is absent (e.g. minimal unit stubs),
-    falls back to checking the method name and ``PVM_FairMode``.
+    Single-mode FAIR (``SELECTIVE`` or ``NONSELECTIVE``) and single-mode CASL
+    (``CASL_ExpType``/``PVM_CaslExpType`` without both label and control, or a
+    labelling axis lacking either ``control`` or ``label``) cannot form a paired
+    BIDS ``aslcontext.tsv`` and must not be routed to ``perf/asl``. When
+    ``VisuFGOrderDesc`` is absent (e.g. minimal unit stubs), falls back to
+    checking the method name, ``PVM_FairMode``, and ``CASL_ExpType``.
     """
     if not labeling_type(method_name):
         return False
-    fair_mode = str(get_value(method, 'PVM_FairMode') or get_value(method, 'FairMode') or '').upper()
+    fair_mode = str(get_value(method, 'PVM_FairMode') or get_value(method, 'FairMode') or '').strip().upper()
     if fair_mode in ('SELECTIVE', 'NONSELECTIVE'):
+        return False
+    casl_exp = str(get_value(method, 'CASL_ExpType') or get_value(method, 'PVM_CaslExpType') or '').strip().lower()
+    if casl_exp and not ('label' in casl_exp and 'control' in casl_exp):
         return False
     if get_value(visu_pars, 'VisuFGOrderDesc') is not None:
         try:
-            return labelling_axis(visu_pars) is not None
+            found = labelling_axis(visu_pars)
         except InvalidValueInField:
             return False
+        if found is None:
+            return False
+        _, types = found
+        return LABEL in types and CONTROL in types
     return True
 
 
@@ -185,6 +234,54 @@ def _ti_axis(visu_pars, n_values):
     return None
 
 
+def _dep_axis_values(visu_pars, param_name, all_values):
+    """``(vol_pos, group_values)`` when ``VisuGroupDepVals`` binds ``param_name`` to a volume axis."""
+    vol_rows = [r for r in _fg_rows(visu_pars) if str(r[1]) != _SLICE_GROUP]
+    for vol_pos, row in enumerate(vol_rows):
+        span, _ = _dep_span(visu_pars, row, param_name)
+        if span is not None:
+            start, count = span
+            group_vals = all_values[start:start + count]
+            if len(group_vals) == count:
+                return vol_pos, group_vals
+    return None, None
+
+
+def _expand_per_volume(visu_pars, param_name, arr, types, crop=None):
+    """Expand a per-group or per-frame parameter array to one value per written volume."""
+    axes = _axes(visu_pars)
+    full = None
+    dep_pos, group_vals = _dep_axis_values(visu_pars, param_name, arr)
+    if axes and dep_pos is not None:
+        sizes = [size for _, size in axes]
+        total = int(np.prod(sizes))
+        full = [float(group_vals[np.unravel_index(v, sizes, order='F')[dep_pos]])
+                for v in range(total)]
+    elif axes:
+        sizes = [size for _, size in axes]
+        total = int(np.prod(sizes))
+        if arr.size == total:
+            full = [float(v) for v in arr]
+        else:
+            all_rows = _fg_rows(visu_pars)
+            all_sizes = [int(r[0]) for r in all_rows]
+            if all_sizes and arr.size == int(np.prod(all_sizes)):
+                reshaped = arr.reshape(all_sizes, order='F')
+                idx = tuple(0 if str(r[1]) == _SLICE_GROUP else slice(None) for r in all_rows)
+                full = [float(v) for v in reshaped[idx].ravel(order='F')]
+            elif arr.size > 0 and total % arr.size == 0:
+                repeats = total // arr.size
+                full = [float(v) for _ in range(repeats) for v in arr]
+    else:
+        full = [float(v) for v in arr]
+
+    if full is None:
+        return None
+    if crop is not None:
+        full = full[slice(crop[0], crop[1])]
+    return full if len(full) == len(types) else None
+
+
 def _first_number(*candidates):
     """The first candidate that is a plain number.
 
@@ -193,12 +290,38 @@ def _first_number(*candidates):
     than falling through.
     """
     for value in candidates:
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float, np.number)) and not isinstance(value, (bool, np.bool_)):
             return float(value)
     return None
 
 
-def sidecar_fields(method_name, method, visu_pars, types, n_slices=None):
+def repetition_time_preparation(method, visu_pars, types, crop=None):
+    """BIDS ``RepetitionTimePreparation`` in seconds: scalar, or per-volume array.
+
+    Variable-TR FAIR scans (``PVM_FairRepSpacing=CONST_RECOV``) store per-volume
+    TRs in ``VisuAcqRepetitionTime`` (ms). BIDS 1.11.2 allows an array whose
+    length matches ``aslcontext.tsv``; uniform arrays collapse to a scalar, and
+    unresolvable lengths fall back to scalar ``PVM_RepetitionTime``.
+    """
+    raw = get_value(visu_pars, 'VisuAcqRepetitionTime')
+    if raw is not None:
+        try:
+            arr = np.atleast_1d(np.asarray(raw, dtype=float)).ravel()
+        except (TypeError, ValueError):
+            arr = np.array([], dtype=float)
+        if arr.size == 1 or (arr.size > 1 and np.allclose(arr, arr[0])):
+            return float(arr[0]) / 1000.0
+        if arr.size > 1:
+            expanded = _expand_per_volume(visu_pars, 'VisuAcqRepetitionTime', arr, types, crop=crop)
+            if expanded is not None:
+                if np.allclose(expanded, expanded[0]):
+                    return float(expanded[0]) / 1000.0
+                return [v / 1000.0 for v in expanded]
+    fallback = _first_number(get_value(method, 'PVM_RepetitionTime'))
+    return fallback / 1000.0 if fallback is not None else None
+
+
+def sidecar_fields(method_name, method, visu_pars, types, n_slices=None, crop=None):
     """The ASL sidecar fields that the mapping tables cannot express.
 
     They need the method name, the frame-group layout or the volume count, none of
@@ -214,6 +337,15 @@ def sidecar_fields(method_name, method, visu_pars, types, n_slices=None):
     if kind is None or not types:
         return {}
 
+    n_label = types.count(LABEL)
+    n_control = types.count(CONTROL)
+    # BIDS 1.11.2 marks TotalAcquiredPairs as REQUIRED (error SIDECAR_KEY_REQUIRED
+    # if omitted) in rules.sidecars.asl.MRIASLCommonMetadataFields, while
+    # ASLTotalAcquiredPairsASLContextLength is a warning when dynamic CASL has
+    # unequal label/control counts (e.g. 1 label vs 3 controls). Keep min() so
+    # bids-validator stays error-free, and omit only when no pair exists (0).
+    total_pairs = min(n_label, n_control) or None
+
     fields = {
         'ArterialSpinLabelingType': kind,
         'BackgroundSuppression': False,
@@ -221,10 +353,7 @@ def sidecar_fields(method_name, method, visu_pars, types, n_slices=None):
         # No Bruker parameter records an M0 acquisition, and none of these methods
         # writes one. A separate M0 scan has to be declared by the operator.
         'M0Type': 'Absent',
-        # Pairs actually formed. CASL in Dynamic mode sets label and control counts
-        # independently -- the corpus has one label against three controls -- so this
-        # is the number of usable pairs rather than half the volume count.
-        'TotalAcquiredPairs': min(types.count(LABEL), types.count(CONTROL)) or None,
+        'TotalAcquiredPairs': total_pairs,
     }
     if kind == 'PASL':
         # Bruker FAIR has no Q2TIPS/QUIPSS module, so no bolus cut-off was applied.
@@ -257,18 +386,15 @@ def sidecar_fields(method_name, method, visu_pars, types, n_slices=None):
             elif coil_norm in ('labelingcoil', 'separate', 'separatecoil', 'doublecoil'):
                 fields['CASLType'] = 'double-coil'
 
-    delay = post_labeling_delay(kind, method, visu_pars, types)
+    delay = post_labeling_delay(kind, method, visu_pars, types, crop=crop)
     if delay is not None:
         fields['PostLabelingDelay'] = delay
 
     # REQUIRED for perf, and the generic mapping does not cover it: that one reads
-    # SegmRepTime, which only a magnetization-prepared method declares. Emitted as a
-    # scalar -- an array is checked against the aslcontext row count, and the
-    # sequence TR does not vary per volume here.
-    preparation = _first_number(get_value(visu_pars, 'VisuAcqRepetitionTime'),
-                                get_value(method, 'PVM_RepetitionTime'))
+    # SegmRepTime, which only a magnetization-prepared method declares.
+    preparation = repetition_time_preparation(method, visu_pars, types, crop=crop)
     if preparation is not None:
-        fields['RepetitionTimePreparation'] = preparation / 1000.0
+        fields['RepetitionTimePreparation'] = preparation
 
     # REQUIRED for 2D ASL (SLICE_TIMING_NOT_DEFINED_2D_ASL is an error). The generic
     # mapping deliberately skips single-slice scans, where the derived order would be
@@ -300,7 +426,7 @@ def acquisition_voxel_size(method):
     return [*values[:2], thickness] if len(values) == 2 and thickness else None
 
 
-def post_labeling_delay(kind, method, visu_pars, types):
+def post_labeling_delay(kind, method, visu_pars, types, crop=None):
     """Post-labeling delay in seconds: one number, or one per volume.
 
     For FAIR the delay is the inversion time, and a multi-TI scan has a different
@@ -317,24 +443,38 @@ def post_labeling_delay(kind, method, visu_pars, types):
     inversion = get_value(visu_pars, 'VisuAcqInversionTime')
     if inversion is None:
         return None
-    values = [float(v) / 1000.0 for v in np.atleast_1d(inversion)]
-    if len(values) == 1:
-        return values[0]
-    if len(types) % len(values):
-        return None
+    raw_arr = np.atleast_1d(np.asarray(inversion, dtype=float)).ravel()
+    if raw_arr.size == 1:
+        return float(raw_arr[0]) / 1000.0
     # Unravel along the TI frame-group axis in Fortran order (same as volume_types),
     # so INTERLEAVED2 (FG_IRMODE, FG_MOVIE) pairs each TI across control/label
-    # instead of tiling cyclically.
+    # instead of tiling cyclically. Expand BEFORE applying crop so volume indices
+    # stay aligned with the cropped aslcontext.tsv.
     axes = _axes(visu_pars)
-    ti_pos = _ti_axis(visu_pars, len(values))
-    if axes and ti_pos is not None:
+    dep_pos, group_vals = _dep_axis_values(visu_pars, 'VisuAcqInversionTime', raw_arr)
+    if axes and dep_pos is not None:
         sizes = [size for _, size in axes]
         total = int(np.prod(sizes))
-        if total == len(types):
-            return [values[np.unravel_index(v, sizes, order='F')[ti_pos]]
+        full = [float(group_vals[np.unravel_index(v, sizes, order='F')[dep_pos]]) / 1000.0
+                for v in range(total)]
+    else:
+        values = [float(v) / 1000.0 for v in raw_arr]
+        ti_pos = _ti_axis(visu_pars, len(values))
+        if axes and ti_pos is not None:
+            sizes = [size for _, size in axes]
+            total = int(np.prod(sizes))
+            full = [values[np.unravel_index(v, sizes, order='F')[ti_pos]]
                     for v in range(total)]
-    repeats = len(types) // len(values)
-    return [v for _ in range(repeats) for v in values] if repeats > 1 else values
+        else:
+            if crop is not None:
+                return None
+            if len(types) % len(values):
+                return None
+            repeats = len(types) // len(values)
+            return [v for _ in range(repeats) for v in values] if repeats > 1 else values
+    if crop is not None:
+        full = full[slice(crop[0], crop[1])]
+    return full if len(full) == len(types) else None
 
 
 def volume_types(visu_pars):
