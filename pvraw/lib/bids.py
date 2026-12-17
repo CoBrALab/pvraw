@@ -274,9 +274,12 @@ def fieldmap_plan(visu_pars, frame_groups, has_hz_sibling=False):
        volume index from the split list, without cropping Z).
     2. PV6/PV7/PV360 single 3D B0 map (``VisuCoreDataUnits = 'Hz'/'rad/s'/'T'``) ->
        ``[('fieldmap', None, None)]``.
-    3. Phase reco (``VisuCoreFrameType == 'PHASE_IMAGE'``): 2 echoes ->
-       ``[('phase1', None, None), ('phase2', None, None)]``; single volume ->
-       ``[('phasediff', None, None)]``.
+    3. Phase reco (``VisuCoreFrameType == 'PHASE_IMAGE'``): omitted (``[]``)
+       when the same scan also carries a direct Hz ``fieldmap`` reco
+       (``has_hz_sibling=True``) so BIDS Case 3 (``fieldmap`` + ``magnitude``)
+       is not mixed with Case 1/2 phase rows; otherwise 2 echoes ->
+       ``[('phase1', None, None), ('phase2', None, None)]`` and single volume
+       -> ``[('phasediff', None, None)]``.
     4. Separate magnitude reco (``VisuCoreDataUnits = None/'a.u.'``):
        when the same scan also carries a Hz ``fieldmap`` reco
        (``has_hz_sibling=True``), emit ``[('magnitude', None, None)]`` to
@@ -305,6 +308,8 @@ def fieldmap_plan(visu_pars, frame_groups, has_hz_sibling=False):
         else ([str(raw_ft).strip().upper()] if raw_ft is not None else [])
     )
     if ft_seq and all(ft == 'PHASE_IMAGE' for ft in ft_seq):
+        if has_hz_sibling:
+            return []
         if n_echo == 2:
             return [('phase1', None, None), ('phase2', None, None)]
         return [('phasediff', None, None)]
@@ -417,6 +422,31 @@ def suffix_of(filename):
     return stem.rsplit('_', 1)[-1] if '_' in stem else None
 
 
+def _fmap_group_prefix(filename):
+    """Entity prefix shared by companion ``phase1``/``phase2`` files of one source."""
+    prefix = str(filename).rsplit('_', 1)[0]
+    return re.sub(r'_chunk-[0-9a-zA-Z]+', '', prefix)
+
+
+def pair_fieldmap_groups(rows):
+    """Map each logical fieldmap group onto the images it plausibly corrects.
+
+    Returns ``[(fieldmaps, targets), ...]`` where each ``fieldmaps`` list holds
+    every fieldmap file belonging to one measurement (for example
+    ``['..._phase1.nii.gz', '..._phase2.nii.gz']`` from a 2-echo phase
+    reconstruction, or ``['..._fieldmap.nii.gz']`` for a direct B0 map) so
+    callers assign one shared ``B0FieldIdentifier`` and the same targets.
+
+    When a direct ``_fieldmap`` shares an ``acq_time`` with ``_phase1``,
+    ``_phase2``, or ``_phasediff`` files from the same acquisition, the direct
+    ``_fieldmap`` takes priority for subsequent targets and the redundant phase
+    files stay unlinked.
+    """
+    if any(r.get('b0group') for r in rows):
+        return _pair_groups_by_label(rows)
+    return _pair_groups_by_time(rows)
+
+
 def pair_fieldmaps(rows):
     """Map each fieldmap onto the images it plausibly corrects.
 
@@ -427,7 +457,8 @@ def pair_fieldmaps(rows):
     before the next fieldmap. Claiming every image in the session instead is wrong
     the moment a session has two fieldmaps, which is the normal case -- and on the
     PV6 corpus study it would wrongly claim three dwi runs acquired an hour BEFORE
-    the fieldmap was measured.
+    the fieldmap was measured. Companion ``phase1``/``phase2`` files from the same
+    source form one logical fieldmap group and receive the same targets.
 
     This is inference about intent, not something Bruker records. Nothing in the
     file says which images a fieldmap was meant for, so callers must let the user
@@ -441,36 +472,100 @@ def pair_fieldmaps(rows):
     Returns ``{fieldmap filename: [target filename, ...]}``, fieldmaps with no
     targets included, so a caller can report them.
     """
-    if any(r.get('b0group') for r in rows):
-        return _pair_by_label(rows)
-    return _pair_by_time(rows)
-
-
-def _pair_by_label(rows):
     pairs = {}
-    for label in {r.get('b0group') for r in rows if r.get('b0group')}:
-        group = [r for r in rows if r.get('b0group') == label]
-        maps = [r['filename'] for r in group if suffix_of(r['filename']) in FIELDMAP_SUFFIXES]
-        targets = [r['filename'] for r in group
-                   if suffix_of(r['filename']) in CORRECTABLE_SUFFIXES]
-        for fieldmap in maps:
+    for fieldmaps, targets in pair_fieldmap_groups(rows):
+        for fieldmap in fieldmaps:
             pairs[fieldmap] = list(targets)
     return pairs
 
 
-def _pair_by_time(rows):
+def _pair_groups_by_label(rows):
+    groups = []
+    for label in sorted({r.get('b0group') for r in rows if r.get('b0group')}):
+        bucket = [r for r in rows if r.get('b0group') == label]
+        maps = sorted(
+            r['filename'] for r in bucket
+            if suffix_of(r['filename']) in FIELDMAP_SUFFIXES
+        )
+        targets = [r['filename'] for r in bucket
+                   if suffix_of(r['filename']) in CORRECTABLE_SUFFIXES]
+        if maps:
+            groups.append((maps, targets))
+    return groups
+
+
+def _pair_groups_by_time(rows):
     ordered = sorted((r for r in rows if r.get('acq_time')),
                      key=lambda r: (r['acq_time'], r['filename']))
-    pairs = {}
+    groups = []
     current = None
-    for row in ordered:
-        suffix = suffix_of(row['filename'])
-        if suffix in FIELDMAP_SUFFIXES:
-            current = row['filename']
-            pairs.setdefault(current, [])
-        elif suffix in CORRECTABLE_SUFFIXES and current is not None:
-            pairs[current].append(row['filename'])
-    return pairs
+    current_phase_prefix = None
+
+    idx = 0
+    n = len(ordered)
+    while idx < n:
+        acq_time = ordered[idx]['acq_time']
+        batch = []
+        while idx < n and ordered[idx]['acq_time'] == acq_time:
+            batch.append(ordered[idx])
+            idx += 1
+
+        fmap_rows = [r for r in batch if suffix_of(r['filename']) in FIELDMAP_SUFFIXES]
+        target_rows = [r for r in batch if suffix_of(r['filename']) in CORRECTABLE_SUFFIXES]
+
+        if fmap_rows:
+            direct = [r['filename'] for r in fmap_rows if suffix_of(r['filename']) == 'fieldmap']
+            phase_by_prefix = {}
+            phasediff = []
+            other = []
+            for r in fmap_rows:
+                fname = r['filename']
+                sfx = suffix_of(fname)
+                if sfx == 'fieldmap':
+                    continue
+                if sfx in ('phase1', 'phase2'):
+                    phase_by_prefix.setdefault(_fmap_group_prefix(fname), []).append(fname)
+                elif sfx == 'phasediff':
+                    phasediff.append(fname)
+                else:
+                    other.append(fname)
+
+            if direct:
+                # Give direct Hz _fieldmap priority over redundant phase/phasediff
+                # files from the same acquisition timestamp.
+                for fname in direct:
+                    current = ([fname], [])
+                    current_phase_prefix = None
+                    groups.append(current)
+                for _, fnames in sorted(phase_by_prefix.items()):
+                    groups.append((sorted(fnames), []))
+                for fname in phasediff:
+                    groups.append(([fname], []))
+                for fname in other:
+                    current = ([fname], [])
+                    current_phase_prefix = None
+                    groups.append(current)
+            else:
+                for prefix, fnames in sorted(phase_by_prefix.items()):
+                    if (current is not None
+                            and current_phase_prefix == prefix
+                            and not current[1]):
+                        current[0].extend(fnames)
+                        current[0].sort()
+                    else:
+                        current = (sorted(fnames), [])
+                        current_phase_prefix = prefix
+                        groups.append(current)
+                for fname in phasediff + other:
+                    current = ([fname], [])
+                    current_phase_prefix = None
+                    groups.append(current)
+
+        for r in target_rows:
+            if current is not None:
+                current[1].append(r['filename'])
+
+    return groups
 
 
 # --------------------------------------------------------------------------- #

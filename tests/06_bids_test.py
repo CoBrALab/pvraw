@@ -225,6 +225,43 @@ def test_datasheet_label_overrides_acquisition_order():
     }
 
 
+def test_phase1_and_phase2_from_same_source_form_one_group():
+    """Companion phase1/phase2 files share one logical fieldmap group and the same targets."""
+    rows = [
+        _row('fmap/sub-01_phase1.nii.gz', '2020-01-01T10:00:00'),
+        _row('fmap/sub-01_phase2.nii.gz', '2020-01-01T10:00:00'),
+        _row('perf/sub-01_asl.nii.gz', '2020-01-01T10:05:00'),
+    ]
+    assert bids.pair_fieldmap_groups(rows) == [
+        (['fmap/sub-01_phase1.nii.gz', 'fmap/sub-01_phase2.nii.gz'],
+         ['perf/sub-01_asl.nii.gz']),
+    ]
+    assert bids.pair_fieldmaps(rows) == {
+        'fmap/sub-01_phase1.nii.gz': ['perf/sub-01_asl.nii.gz'],
+        'fmap/sub-01_phase2.nii.gz': ['perf/sub-01_asl.nii.gz'],
+    }
+
+
+def test_direct_fieldmap_takes_priority_over_same_scan_phase_files():
+    """When a scan has both a direct Hz _fieldmap and _phase1/_phase2, _fieldmap keeps the target."""
+    rows = [
+        _row('fmap/sub-01_fieldmap.nii.gz', '2020-01-01T10:00:00'),
+        _row('fmap/sub-01_magnitude.nii.gz', '2020-01-01T10:00:00'),
+        _row('fmap/sub-01_phase1.nii.gz', '2020-01-01T10:00:00'),
+        _row('fmap/sub-01_phase2.nii.gz', '2020-01-01T10:00:00'),
+        _row('perf/sub-01_asl.nii.gz', '2020-01-01T10:05:00'),
+    ]
+    assert bids.pair_fieldmap_groups(rows) == [
+        (['fmap/sub-01_fieldmap.nii.gz'], ['perf/sub-01_asl.nii.gz']),
+        (['fmap/sub-01_phase1.nii.gz', 'fmap/sub-01_phase2.nii.gz'], []),
+    ]
+    assert bids.pair_fieldmaps(rows) == {
+        'fmap/sub-01_fieldmap.nii.gz': ['perf/sub-01_asl.nii.gz'],
+        'fmap/sub-01_phase1.nii.gz': [],
+        'fmap/sub-01_phase2.nii.gz': [],
+    }
+
+
 @pytest.mark.parametrize(('filename', 'expected'), [
     ('anat/sub-01_ses-2_run-01_T2w.nii.gz', 'T2w'),
     ('fmap/sub-01_fieldmap.nii.gz', 'fieldmap'),

@@ -466,6 +466,7 @@ def main():
                             groups = dset.get_frame_groups(scan_id, reco_id)
                             derived_map = None
                             dti_map_list = []
+                            fmap_plan = None
 
                             # Guard non-MRI modalities (PV360 PET/CT) so they are
                             # never misclassified as MRI while BIDS pet/ is deferred.
@@ -525,6 +526,18 @@ def main():
                                         'without a companion magnitude reconstruction; BIDS requires '
                                         'a matching _magnitude file (FIELDMAP_WITHOUT_MAGNITUDE_FILE), '
                                         'so it is marked as "etc" (sourcedata/).')
+                                elif datatype == 'fmap':
+                                    fmap_plan = _bids.fieldmap_plan(
+                                        visu_pars, groups, has_hz_sibling=scan_fmap_has_hz
+                                    )
+                                    if not fmap_plan:
+                                        datatype = 'etc'
+                                        warnings.warn(
+                                            f'ScanID:[{scan_id}] RecoID:[{reco_id}] is a phase '
+                                            'reconstruction on a FieldMap scan that already has a '
+                                            'direct Hz B0 map; marked as "etc" (sourcedata/) so '
+                                            'only the direct fieldmap/magnitude pair is written to '
+                                            'fmap/.')
 
                             item = dict(zip(Headers, [rawdata, subj_id, sess_id, scan_id, reco_id, datatype]))
 
@@ -536,9 +549,7 @@ def main():
 
                             rows_to_add = []
                             if datatype == 'fmap':
-                                for m, s, e in _bids.fieldmap_plan(
-                                    visu_pars, groups, has_hz_sibling=scan_fmap_has_hz
-                                ):
+                                for m, s, e in fmap_plan:
                                     row_item = dict(item)
                                     row_item['modality'] = m
                                     row_item['Start'] = s
@@ -1185,31 +1196,33 @@ def resolveRunAssignments(filtered_dset):
             if src in source_runs:
                 assigned[idx] = source_runs[src]
 
-    # 3. Keep BIDS Case 3 fieldmap + magnitude companions on the same run.
+    # 3. Keep BIDS Case 1/2/3 fieldmap + magnitude companions on the same run.
+    fmap_mods = ('fieldmap', 'phase1', 'phase2', 'phasediff')
+    mag_mods = ('magnitude', 'magnitude1', 'magnitude2')
     scan_mag_runs = {}
     scan_fm_runs = {}
     base_mag_runs = {}
     for idx in valid:
         scan_id, base_key, modality, _, _ = meta[idx]
-        if modality == 'magnitude':
+        if modality in mag_mods:
             base_mag_runs.setdefault(base_key, []).append(assigned[idx])
             if assigned[idx] is not None:
                 scan_mag_runs.setdefault((scan_id, base_key), assigned[idx])
-        elif modality == 'fieldmap' and assigned[idx] is not None:
+        elif modality in fmap_mods and assigned[idx] is not None:
             scan_fm_runs.setdefault((scan_id, base_key), assigned[idx])
 
     for idx in valid:
         if assigned[idx] is not None:
             continue
         scan_id, base_key, modality, _, _ = meta[idx]
-        if modality == 'fieldmap':
+        if modality in fmap_mods:
             if (scan_id, base_key) in scan_mag_runs:
                 assigned[idx] = scan_mag_runs[(scan_id, base_key)]
-            else:
+            elif modality == 'fieldmap':
                 mags = base_mag_runs.get(base_key, [])
                 if mags and all(r is not None for r in mags):
                     assigned[idx] = mags[0]
-        elif modality == 'magnitude' and (scan_id, base_key) in scan_fm_runs:
+        elif modality in mag_mods and (scan_id, base_key) in scan_fm_runs:
             assigned[idx] = scan_fm_runs[(scan_id, base_key)]
 
     return assigned
@@ -1381,16 +1394,21 @@ def writeFieldmapLinks(root_path, scan_rows):
     for (subject, session), rows in scan_rows.items():
         directory = os.path.join(root_path, subject, session) if session \
             else os.path.join(root_path, subject)
-        pairs = bids.pair_fieldmaps(rows)
-        for index, (fieldmap, targets) in enumerate(sorted(pairs.items()), start=1):
+        groups = bids.pair_fieldmap_groups(rows)
+        b0_index = 0
+        for fieldmaps, targets in groups:
             if not targets:
-                warnings.warn(f'{fieldmap}: no image follows this fieldmap that it could '
+                warnings.warn(f'{", ".join(fieldmaps)}: no image follows this fieldmap that it could '
                               'correct, so it is left unlinked. Set b0group in the '
                               'datasheet if it belongs to a scan acquired before it.')
                 continue
-            identifier = next((r.get('b0group') for r in rows
-                               if r['filename'] == fieldmap and r.get('b0group')), None)
-            identifier = identifier or f'b0map{index}'
+            b0_index += 1
+            identifier = next(
+                (r.get('b0group') for r in rows
+                 if r['filename'] in fieldmaps and r.get('b0group')),
+                None,
+            )
+            identifier = identifier or f'b0map{b0_index}'
             # BIDS 1.11.2 standard: BIDS URIs (`bids::sub-...`) for IntendedFor.
             prefix = f'{session}/' if session else ''
             intended_uris = [f'bids::{subject}/{prefix}{t}' for t in targets]
@@ -1398,14 +1416,16 @@ def writeFieldmapLinks(root_path, scan_rows):
                 'B0FieldIdentifier': identifier,
                 'IntendedFor': intended_uris,
             }
-            _patchSidecar(directory, fieldmap, fmap_fields)
+            prefixes = set()
+            for fieldmap in fieldmaps:
+                _patchSidecar(directory, fieldmap, fmap_fields)
+                prefixes.add(fieldmap.rsplit('_', 1)[0])
             # Also link sibling magnitude / magnitude1 / magnitude2 images that
             # belong to the same fieldmap stem so they carry B0FieldIdentifier
             # and IntendedFor without validator warnings.
-            fm_prefix = fieldmap.rsplit('_', 1)[0]
             for r in rows:
                 fname_r = r['filename']
-                if fname_r != fieldmap and fname_r.startswith(f'{fm_prefix}_') \
+                if fname_r not in fieldmaps and fname_r.rsplit('_', 1)[0] in prefixes \
                         and bids.suffix_of(fname_r) in ('magnitude', 'magnitude1', 'magnitude2'):
                     _patchSidecar(directory, fname_r, fmap_fields)
             for target in targets:

@@ -431,6 +431,29 @@ def _stem_for(fname, modality, entities=None, **extra_entities):
     return '_'.join(parts)
 
 
+def _split_indices_for(dset, scan_id, reco_id, count, is_me):
+    """Return ``[(echo_idx, pack_idx), ...]`` for ``count`` split images.
+
+    Uses ``BaseMethods.get_split_indices`` when available and consistent with
+    ``count`` (so multi-echo + multi-slicepack reconstructions carry exact echo
+    and package indices); otherwise falls back to ``(i, None)`` for multi-echo
+    or ``(None, i)`` for multi-package splits.
+    """
+    from pvraw.app.tonifti.base import BaseMethods
+
+    if hasattr(BaseMethods, 'get_split_indices') and hasattr(dset, '_scan_bridge'):
+        with contextlib.suppress(Exception):
+            scanobj = dset._scan_bridge(scan_id, reco_id)
+            indices = BaseMethods.get_split_indices(scanobj, reco_id)
+            if isinstance(indices, list) and len(indices) == count:
+                return indices
+    if is_me:
+        return [(i, None) for i in range(count)]
+    if count > 1:
+        return [(None, i) for i in range(count)]
+    return [(None, None)]
+
+
 def _rebuild_nifti_preserving_scale(data, affine, header):
     """Build a ``Nifti1Image`` while keeping scalar ``scl_slope``/``scl_inter``."""
     from nibabel import Nifti1Image
@@ -577,8 +600,14 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
             nii_objs = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode=scale_mode)
         if not isinstance(nii_objs, list):
             nii_objs = [nii_objs]
-        for echo, nii in enumerate(nii_objs):
-            currentFileName = _stem_for(fname, modality, entities=entities, echo=echo + 1)
+        split_indices = _split_indices_for(
+            dset, row.ScanID, row.RecoID, len(nii_objs), is_me=True)
+        for idx, nii in enumerate(nii_objs):
+            e_idx, p_idx = split_indices[idx]
+            echo_idx = e_idx if e_idx is not None else idx
+            chunk_label = str(p_idx + 1).zfill(2) if p_idx is not None else None
+            currentFileName = _stem_for(
+                fname, modality, entities=entities, echo=echo_idx + 1, chunk=chunk_label)
             output_path = os.path.join(row.Dir, currentFileName)
             nii.to_filename(f'{output_path}.nii.gz')
             written.append(f'{output_path}.nii.gz')
@@ -591,7 +620,7 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                 if crop is not None else nvol
             )
             dset.save_json(row.ScanID, row.RecoID, currentFileName, dir=row.Dir,
-                           metadata=ref, condition=['me', echo], task_name=task_name,
+                           metadata=ref, condition=['me', echo_idx], task_name=task_name,
                            num_slices=nslices,
                            repetition_time=func_volume_tr(dset, row, uncropped_nvol))
     elif re.fullmatch(r'(?:T1|T2|T2star)map', modality):
@@ -850,20 +879,26 @@ def save_meta_files(study, args, scan_id, reco_id, output_fname, written=None):
             if str(get_value(vp, 'VisuSeriesTypeId') or '').strip().upper() == 'DERIVED_DTI':
                 is_derived_reco = True
 
+    split_indices = _split_indices_for(
+        study, scan_id, reco_id, len(entries), is_me=is_me)
+
     for idx, (stem, nii) in enumerate(entries):
+        e_idx, p_idx = split_indices[idx]
         nvol = nii.shape[3] if (nii is not None and nii.ndim >= 4) else None
         nslices = nii.shape[2] if (nii is not None and nii.ndim >= 3) else None
         if re.search('dti', method, re.IGNORECASE) and not is_derived_reco:
             bkwargs = {'reco_id': reco_id}
             if nvol is not None:
                 bkwargs['num_volumes'] = nvol
-            if not is_me and len(entries) > 1:
+            if p_idx is not None:
+                bkwargs['pack_idx'] = p_idx
+            elif not is_me and len(entries) > 1:
                 bkwargs['pack_idx'] = idx
             study.save_bdata(scan_id, stem, **bkwargs)
         try:
             jkwargs = {}
             if is_me:
-                jkwargs['condition'] = ['me', idx]
+                jkwargs['condition'] = ['me', e_idx if e_idx is not None else idx]
             elif re.search('fieldmap', method, re.IGNORECASE) and hasattr(study, 'get_visu_pars'):
                 visu_pars = study.get_visu_pars(scan_id, reco_id)
                 from .loader import _bids_fieldmap_units

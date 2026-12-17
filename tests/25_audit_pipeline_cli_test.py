@@ -6,6 +6,7 @@ Covers BIDS pipeline, ASL, FieldMap, derived ISA/DTI, complex splitting,
 """
 import csv
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import nibabel as nib
@@ -363,18 +364,25 @@ def test_extract_complex_part_supports_mag_phase_crop_and_p1_scale_correction(mo
     monkeypatch.setattr(BaseMethods, '_assemble_nifti1image', staticmethod(fake_assemble))
 
     vp = _Params({'VisuCoreFrameType': ['MAGNITUDE_IMAGE', 'PHASE_IMAGE']})
+    scanobj = SimpleNamespace(
+        get_dataset=lambda r, with_data=False: SimpleNamespace(
+            slope=np.array([10.0, 20.0]),  # distinct per-frame slopes trigger baking
+            offset=np.array([5.0, 5.0]),
+        )
+    )
     dset = SimpleNamespace(
         get_visu_pars=lambda s, r: vp,
         get_frame_groups=lambda s, r: [('cycle', 4), ('complex', 2)],
-        _scan_bridge=lambda s, r: object(),
+        _scan_bridge=lambda s, r: scanobj,
         get_affine=lambda s, r: np.eye(4),
     )
 
-    # Extract 'phase' (index 1) with crop=[1, 3] under scale_mode='header' (per-frame slope triggers scale_correction=True).
+    # Extract 'phase' (index 1) with crop=[1, 3] under scale_mode='header'
+    # (non-uniform per-frame slope triggers a single call with scale_correction=True).
     nii_phase = utils._extract_complex_part_nifti(dset, 1, 2, 'phase', crop=[1, 3], scale_mode='header')
     assert nii_phase.shape == (2, 2, 1, 2)
     assert np.allclose(np.asarray(nii_phase.dataobj), scaled_arr[:, :, :, 1:3, 1])
-    assert (2, True) in scale_calls
+    assert scale_calls == [(2, True)]
 
     # Extract 'mag' (index 0) with scale_mode='apply' -> single call with scale_correction=True.
     scale_calls.clear()
@@ -421,10 +429,13 @@ def test_extract_complex_part_crop_and_squeeze_preserve_header_slope_inter_on_di
     monkeypatch.setattr(BaseMethods, '_assemble_nifti1image', staticmethod(fake_assemble))
 
     vp = _Params({'VisuCoreFrameType': ['REAL_IMAGE', 'IMAGINARY_IMAGE']})
+    scanobj = SimpleNamespace(
+        get_dataset=lambda r, with_data=False: SimpleNamespace(slope=0.5, offset=1.0)
+    )
     dset = SimpleNamespace(
         get_visu_pars=lambda s, r: vp,
         get_frame_groups=lambda s, r: [('cycle', 4), ('complex', 2)],
-        _scan_bridge=lambda s, r: object(),
+        _scan_bridge=lambda s, r: scanobj,
         get_affine=lambda s, r: np.eye(4),
     )
 
@@ -453,7 +464,7 @@ def test_extract_complex_part_crop_and_squeeze_preserve_header_slope_inter_on_di
     )
     row = SimpleNamespace(
         ScanID=1, RecoID=1, DataType='fmap', modality='fieldmap',
-        task=None, Start=0, End=1, Dir=str(tmp_path),
+        task=None, Start=None, End=None, Dir=str(tmp_path),
     )
     written = utils.build_bids_json(dset_fm, row, 'sub-01', None, entities={'subject': '01'})
     reloaded_fm = nib.load(written[0])
@@ -565,13 +576,17 @@ def test_derived_dti_and_isa_slice_by_visu_group_dep_vals_start():
 # --------------------------------------------------------------------------- #
 
 def test_fieldmap_plan_handles_phase_image_and_build_bids_json_splits_echoes(tmp_path):
-    # Scalar PHASE_IMAGE with 2 echoes -> phase1 + phase2 (even if has_hz_sibling=True).
+    # Scalar PHASE_IMAGE with 2 echoes -> phase1 + phase2 when no Hz sibling exists;
+    # omitted ([]) when the same scan already carries a direct Hz fieldmap.
     assert bids.fieldmap_plan(
         _Params({'VisuCoreFrameType': 'PHASE_IMAGE'}), [('echo', 2)], has_hz_sibling=False
     ) == [('phase1', None, None), ('phase2', None, None)]
     assert bids.fieldmap_plan(
         _Params({'VisuCoreFrameType': 'PHASE_IMAGE'}), [('echo', 2)], has_hz_sibling=True
-    ) == [('phase1', None, None), ('phase2', None, None)]
+    ) == []
+    assert bids.fieldmap_plan(
+        _Params({'VisuCoreFrameType': 'PHASE_IMAGE'}), [], has_hz_sibling=True
+    ) == []
 
     # Array PHASE_IMAGE with 2 echoes -> phase1 + phase2.
     assert bids.fieldmap_plan(
@@ -609,6 +624,248 @@ def test_fieldmap_plan_handles_phase_image_and_build_bids_json_splits_echoes(tmp
         img = nib.load(written[0])
         assert np.allclose(img.get_fdata(), expected_val)
         assert json_calls[-1] == expected_cond
+
+
+def test_write_fieldmap_links_groups_phase1_phase2_and_prioritizes_hz_fieldmap(tmp_path):
+    """phase1 + phase2 from the same source share one B0FieldIdentifier and identical
+    IntendedFor targets; when a direct Hz _fieldmap shares the same timestamp, it keeps
+    the target rather than losing it to phase2."""
+    import json
+
+    # Case 1: 2-echo PHASE_IMAGE reco (phase1 + phase2 + magnitude1 + magnitude2) -> ASL
+    root1 = tmp_path / 'case1'
+    fmap1 = root1 / 'sub-01' / 'fmap'
+    perf1 = root1 / 'sub-01' / 'perf'
+    fmap1.mkdir(parents=True)
+    perf1.mkdir(parents=True)
+    for stem in ('sub-01_phase1', 'sub-01_phase2', 'sub-01_magnitude1', 'sub-01_magnitude2'):
+        (fmap1 / f'{stem}.json').write_text(json.dumps({'EchoTime': 0.005}))
+    (perf1 / 'sub-01_asl.json').write_text(json.dumps({'ArterialSpinLabelingType': 'PASL'}))
+
+    scan_rows_1 = {
+        ('sub-01', None): [
+            {'filename': 'fmap/sub-01_phase1.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_phase2.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_magnitude1.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_magnitude2.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'perf/sub-01_asl.nii.gz', 'acq_time': '2024-01-01T10:05:00', 'b0group': None},
+        ]
+    }
+    cli.writeFieldmapLinks(str(root1), scan_rows_1)
+
+    expected_uri = ['bids::sub-01/perf/sub-01_asl.nii.gz']
+    for stem in ('sub-01_phase1', 'sub-01_phase2', 'sub-01_magnitude1', 'sub-01_magnitude2'):
+        js = json.loads((fmap1 / f'{stem}.json').read_text())
+        assert js['B0FieldIdentifier'] == 'b0map1'
+        assert js['IntendedFor'] == expected_uri
+    asl_js = json.loads((perf1 / 'sub-01_asl.json').read_text())
+    assert asl_js['B0FieldSource'] == 'b0map1'
+
+    # Case 2: same scan has direct Hz _fieldmap + _magnitude AND _phase1/_phase2 -> ASL
+    root2 = tmp_path / 'case2'
+    fmap2 = root2 / 'sub-01' / 'fmap'
+    perf2 = root2 / 'sub-01' / 'perf'
+    fmap2.mkdir(parents=True)
+    perf2.mkdir(parents=True)
+    for stem in ('sub-01_fieldmap', 'sub-01_magnitude', 'sub-01_phase1', 'sub-01_phase2'):
+        (fmap2 / f'{stem}.json').write_text(json.dumps({}))
+    (perf2 / 'sub-01_asl.json').write_text(json.dumps({}))
+
+    scan_rows_2 = {
+        ('sub-01', None): [
+            {'filename': 'fmap/sub-01_fieldmap.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_magnitude.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_phase1.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_phase2.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'perf/sub-01_asl.nii.gz', 'acq_time': '2024-01-01T10:05:00', 'b0group': None},
+        ]
+    }
+    with pytest.warns(UserWarning, match='phase1.*phase2.*no image follows'):
+        cli.writeFieldmapLinks(str(root2), scan_rows_2)
+
+    fm_js = json.loads((fmap2 / 'sub-01_fieldmap.json').read_text())
+    mag_js = json.loads((fmap2 / 'sub-01_magnitude.json').read_text())
+    p1_js = json.loads((fmap2 / 'sub-01_phase1.json').read_text())
+    p2_js = json.loads((fmap2 / 'sub-01_phase2.json').read_text())
+    asl2_js = json.loads((perf2 / 'sub-01_asl.json').read_text())
+    assert fm_js['B0FieldIdentifier'] == mag_js['B0FieldIdentifier'] == asl2_js['B0FieldSource'] == 'b0map1'
+    assert fm_js['IntendedFor'] == mag_js['IntendedFor'] == expected_uri
+    assert 'B0FieldIdentifier' not in p1_js and 'IntendedFor' not in p1_js
+    assert 'B0FieldIdentifier' not in p2_js and 'IntendedFor' not in p2_js
+
+    # Case 3: two separate phase1/phase2 fieldmaps in one session -> b0map1 and b0map2
+    root3 = tmp_path / 'case3'
+    fmap3 = root3 / 'sub-01' / 'fmap'
+    func3 = root3 / 'sub-01' / 'func'
+    fmap3.mkdir(parents=True)
+    func3.mkdir(parents=True)
+    for stem in ('sub-01_run-01_phase1', 'sub-01_run-01_phase2',
+                 'sub-01_run-02_phase1', 'sub-01_run-02_phase2'):
+        (fmap3 / f'{stem}.json').write_text(json.dumps({}))
+    for stem in ('sub-01_task-a_bold', 'sub-01_task-b_bold'):
+        (func3 / f'{stem}.json').write_text(json.dumps({}))
+    scan_rows_3 = {
+        ('sub-01', None): [
+            {'filename': 'fmap/sub-01_run-01_phase1.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_run-01_phase2.nii.gz', 'acq_time': '2024-01-01T10:00:00', 'b0group': None},
+            {'filename': 'func/sub-01_task-a_bold.nii.gz', 'acq_time': '2024-01-01T10:05:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_run-02_phase1.nii.gz', 'acq_time': '2024-01-01T11:00:00', 'b0group': None},
+            {'filename': 'fmap/sub-01_run-02_phase2.nii.gz', 'acq_time': '2024-01-01T11:00:00', 'b0group': None},
+            {'filename': 'func/sub-01_task-b_bold.nii.gz', 'acq_time': '2024-01-01T11:05:00', 'b0group': None},
+        ]
+    }
+    cli.writeFieldmapLinks(str(root3), scan_rows_3)
+    for run, bid, task in (('01', 'b0map1', 'a'), ('02', 'b0map2', 'b')):
+        for sfx in ('phase1', 'phase2'):
+            js = json.loads((fmap3 / f'sub-01_run-{run}_{sfx}.json').read_text())
+            assert js['B0FieldIdentifier'] == bid
+            assert js['IntendedFor'] == [f'bids::sub-01/func/sub-01_task-{task}_bold.nii.gz']
+        b_js = json.loads((func3 / f'sub-01_task-{task}_bold.json').read_text())
+        assert b_js['B0FieldSource'] == bid
+
+
+def test_bids_helper_routes_phase_reco_to_etc_when_hz_sibling_present(monkeypatch, tmp_path):
+    """A FieldMap scan with Hz map + magnitude + PHASE_IMAGE writes fieldmap/magnitude
+    to fmap/ and routes the redundant PHASE_IMAGE reco to etc (sourcedata/)."""
+    parent = tmp_path / 'parent'
+    (parent / 'fm_study').mkdir(parents=True)
+
+    recos_vp = {
+        1: _Params({'VisuCoreDataUnits': 'Hz', 'VisuAcquisitionProtocol': 'FieldMap'}),
+        2: _Params({'VisuCoreFrameType': 'MAGNITUDE_IMAGE', 'VisuAcquisitionProtocol': 'FieldMap'}),
+        3: _Params({'VisuCoreFrameType': 'PHASE_IMAGE', 'VisuAcquisitionProtocol': 'FieldMap'}),
+    }
+    recos_fg = {1: [], 2: [('echo', 2)], 3: [('echo', 2)]}
+
+    class _FakeFieldmapStudy:
+        def __init__(self, path):
+            self.path = 'fm_study'
+            self.is_pvdataset = True
+            self.subject = _Params({})
+            self.subj_id = '01'
+            self.study_id = '1'
+            self.session_id = '1'
+            self.avail_scan_id = [4]
+            self.avail_reco_id = {4: [1, 2, 3]}
+            self.study = SimpleNamespace(
+                get_scan=lambda sid: SimpleNamespace(get_dataset=lambda rid: object())
+            )
+
+        def is_mrs(self, scan_id):
+            return False
+
+        def get_method(self, scan_id):
+            return _Params({'Method': 'Bruker:FieldMap'})
+
+        def get_acqp(self, scan_id):
+            return _Params({})
+
+        def get_visu_pars(self, scan_id, reco_id):
+            return recos_vp[reco_id]
+
+        def get_frame_groups(self, scan_id, reco_id):
+            return recos_fg[reco_id]
+
+        def _get_dim_info(self, vp, dataset=None):
+            return (3, 'spatial_only')
+
+    monkeypatch.setattr(cli, 'BrukerLoader', _FakeFieldmapStudy)
+    out_csv = tmp_path / 'fm_sheet.csv'
+    monkeypatch.setattr(sys, 'argv', ['pvraw', 'bids_helper', str(parent), str(out_csv)])
+    with pytest.warns(UserWarning, match='direct Hz B0 map'):
+        cli.main()
+
+    df = pd.read_csv(out_csv)
+    by_reco = {int(r.RecoID): (r.DataType, None if pd.isna(r.modality) else r.modality)
+               for _, r in df.iterrows()}
+    assert by_reco == {1: ('fmap', 'fieldmap'), 2: ('fmap', 'magnitude'), 3: ('etc', None)}
+
+
+def test_resolve_run_assignments_pairs_phase_and_magnitude_companions():
+    """Case 1 phase1/phase2 and magnitude1/magnitude2 companions from the same scan share run-."""
+    df_fmap = pd.DataFrame([
+        {'ScanID': 5, 'RecoID': 1, 'FileName': 'sub-01', 'Dir': '/d/fmap',
+         'Entities': {'subject': '01'}, 'modality': 'magnitude1', 'run': None},
+        {'ScanID': 5, 'RecoID': 1, 'FileName': 'sub-01', 'Dir': '/d/fmap',
+         'Entities': {'subject': '01'}, 'modality': 'magnitude2', 'run': None},
+        {'ScanID': 5, 'RecoID': 2, 'FileName': 'sub-01', 'Dir': '/d/fmap',
+         'Entities': {'subject': '01'}, 'modality': 'phase1', 'run': None},
+        {'ScanID': 5, 'RecoID': 2, 'FileName': 'sub-01', 'Dir': '/d/fmap',
+         'Entities': {'subject': '01'}, 'modality': 'phase2', 'run': None},
+        {'ScanID': 9, 'RecoID': 1, 'FileName': 'sub-01', 'Dir': '/d/fmap',
+         'Entities': {'subject': '01'}, 'modality': 'magnitude1', 'run': None},
+        {'ScanID': 9, 'RecoID': 1, 'FileName': 'sub-01', 'Dir': '/d/fmap',
+         'Entities': {'subject': '01'}, 'modality': 'magnitude2', 'run': None},
+    ])
+    assert cli.resolveRunAssignments(df_fmap) == {
+        0: '01', 1: '01', 2: '01', 3: '01', 4: '02', 5: '02',
+    }
+
+
+def test_multi_echo_multi_pack_split_indices_in_build_bids_json_and_save_meta_files(
+    monkeypatch, tmp_path
+):
+    """When BaseMethods.get_split_indices reports echoes x packages, build_bids_json
+    writes echo-E_chunk-PP and save_meta_files passes the true echo index (not flat index)."""
+    # 3 echoes x 2 slice packages = 6 images in row-major (echo, pack) order.
+    indices = [(e, p) for e in range(3) for p in range(2)]
+    niis = [
+        nib.Nifti1Image(np.zeros((2, 2, 3 if p == 0 else 2), dtype=np.float32), np.eye(4))
+        for _, p in indices
+    ]
+    monkeypatch.setattr(
+        BaseMethods,
+        'get_split_indices',
+        staticmethod(lambda scanobj, reco_id=None: list(indices)),
+        raising=False,
+    )
+
+    json_calls = []
+    dset = SimpleNamespace(
+        get_axis_labels=lambda s, r: ['spatial', 'spatial', 'slice', 'echo'],
+        is_multi_echo=lambda s, r: True,
+        get_niftiobj=lambda s, r, crop=None, scale_mode='header': list(niis),
+        _scan_bridge=lambda s, r: object(),
+        get_method=lambda s: _Params({'Method': 'Bruker:MGE'}),
+        get_visu_pars=lambda s, r: _Params({}),
+        get_frame_groups=lambda s, r: [('slice', 5), ('echo', 3)],
+        save_json=lambda sid, rid, stem, **kw: json_calls.append((stem, kw.get('condition'), kw.get('num_slices'))),
+    )
+
+    row = SimpleNamespace(
+        ScanID=1, RecoID=1, DataType='anat', modality='MEGRE',
+        task=None, Start=None, End=None, Dir=str(tmp_path),
+    )
+    written = utils.build_bids_json(dset, row, 'sub-01', None, entities={'subject': '01'})
+    assert [Path(p).name for p in written] == [
+        'sub-01_echo-1_chunk-01_MEGRE.nii.gz',
+        'sub-01_echo-1_chunk-02_MEGRE.nii.gz',
+        'sub-01_echo-2_chunk-01_MEGRE.nii.gz',
+        'sub-01_echo-2_chunk-02_MEGRE.nii.gz',
+        'sub-01_echo-3_chunk-01_MEGRE.nii.gz',
+        'sub-01_echo-3_chunk-02_MEGRE.nii.gz',
+    ]
+    assert json_calls == [
+        ('sub-01_echo-1_chunk-01_MEGRE', ['me', 0], 3),
+        ('sub-01_echo-1_chunk-02_MEGRE', ['me', 0], 2),
+        ('sub-01_echo-2_chunk-01_MEGRE', ['me', 1], 3),
+        ('sub-01_echo-2_chunk-02_MEGRE', ['me', 1], 2),
+        ('sub-01_echo-3_chunk-01_MEGRE', ['me', 2], 3),
+        ('sub-01_echo-3_chunk-02_MEGRE', ['me', 2], 2),
+    ]
+
+    # Also verify save_meta_files uses the true echo index across all 6 tonii files.
+    json_calls.clear()
+    written_entries = [(f'scan-{i + 1:02d}', nii) for i, nii in enumerate(niis)]
+    utils.save_meta_files(dset, SimpleNamespace(), 1, 1, 'scan', written=written_entries)
+    assert json_calls == [
+        ('scan-01', ['me', 0], 3),
+        ('scan-02', ['me', 0], 2),
+        ('scan-03', ['me', 1], 3),
+        ('scan-04', ['me', 1], 2),
+        ('scan-05', ['me', 2], 3),
+        ('scan-06', ['me', 2], 2),
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -811,6 +1068,7 @@ def test_bids_helper_reads_mrs_visu_pars_without_2dseq(monkeypatch, tmp_path):
         '##DATATYPE=Parameter Values\n'
         '##$VisuVersion=4\n'
         '##$VisuMrsAcquisitionType=SINGLE_VOXEL\n'
+        '##$VisuMrsLocalization=PRESS\n'
         '##$VisuMrsResonantNuclei=( 1, 8 )\n'
         '<13C>\n'
         '##END=\n'
