@@ -18,13 +18,19 @@ from brukerapi.jcampdx import JCAMPDX
 
 from pvraw.api.analyzer.affine import _legacy_2dseq_affines, _legacy_2dseq_geometry
 from pvraw.api.analyzer.scaninfo import ScanInfoAnalyzer, inherit_visu_params
-from pvraw.api.helper.base import axis_labels, frame_groups, image_shape
+from pvraw.api.helper.base import (
+    axis_labels,
+    frame_groups,
+    image_shape,
+    legacy_frame_layout,
+)
 from pvraw.api.helper.image import Image
 from pvraw.api.helper.seqparams import SeqParams
 from pvraw.api.helper.slicepack import SlicePack
 from pvraw.app.tonifti import ScanToNifti, StudyToNifti
-from pvraw.app.tonifti.base import BaseMethods
+from pvraw.app.tonifti.base import BaseMethods, NiftiImageItem
 from pvraw.app.tonifti.header import Header
+from pvraw.lib.loader import BrukerLoader
 
 # ---------------------------------------------------------------------------
 # Lightweight stubs and on-disk Bruker dataset builders
@@ -813,6 +819,7 @@ def test_issue10_acqpless_expno_and_nonnumeric_standalone_reco(tmp_path):
 
 @pytest.mark.parametrize('axis_name', [
     'isa', 'dti', 'complex', 'coil', 'contrast_map', 'reconstruction',
+    'flow', 'orient', 'unknown_custom',
 ])
 def test_issue11_header_non_temporal_4d_omits_time_step(axis_name):
     """Non-temporal 4D stacks must not write fabricated pixdim[4]/slice_duration."""
@@ -905,7 +912,14 @@ def test_issue12_inherit_visu_params_excludes_fg_dep_and_does_not_mutate_jcamp(t
     assert 'VisuAcqRepetitionTime' not in anal.visu_pars
     assert 'VisuAcqFrameTime' not in anal.visu_pars
 
-    # Direct in_place=False helper call also returns a non-mutating clone.
+    # Direct helper call defaults to in_place=False and never mutates vp2.
+    cloned_default = inherit_visu_params(vp2, vp1)
+    assert cloned_default is not vp2
+    assert set(vp2) == keys_before
+    assert 'VisuAcqGradEncoding' in cloned_default
+    assert 'VisuAcqDiffusionBMatrix' not in cloned_default
+
+    # Explicit in_place=False helper call also returns a non-mutating clone.
     cloned = inherit_visu_params(vp2, vp1, in_place=False)
     assert cloned is not vp2
     assert set(vp2) == keys_before
@@ -935,3 +949,425 @@ def test_issue13_seqparams_array_and_numpy_int_inversion_time():
         visu_pars=None, method=None, acqp=_Params({'ACQ_inversion_time': np.array([0.0, 0.0])})
     )
     assert SeqParams(anal_zero).get_info()['inversion_time'] is None
+
+
+# ---------------------------------------------------------------------------
+# PR #149 Review Regressions (Threads 1-7)
+# ---------------------------------------------------------------------------
+
+def test_review_legacy_movie_outside_slice_and_unexplained_frames_flat(tmp_path):
+    """ACQ_n_movie_frames must factor OUTSIDE slice (matching brukerapi#237),
+    and unexplained frame counts must remain flat rather than guessing."""
+    # Case A: 2 slices x 7 movie frames on disk (Zenodo 4048286 expno 12 layout).
+    exp_dir = tmp_path / '12'
+    reco_dir = exp_dir / 'pdata' / '1'
+    reco_dir.mkdir(parents=True)
+    _write_minimal_acqp(
+        exp_dir / 'acqp',
+        dim=2, nslices=2, ni=14, nr=1, n_echo=1,
+        extra='##$ACQ_n_movie_frames=7\n',
+    )
+    _write_minimal_reco(reco_dir / 'reco', size=(4, 4), fov=(2.0, 2.0))
+    _write_minimal_d3proc(reco_dir / 'd3proc', six=4, siy=4, siz=14)
+    # Fortran frame order is slice fastest (2), then movie (7): frame f = s + 2*m.
+    raw = np.zeros((4, 4, 14), dtype='<i2')
+    for m in range(7):
+        for s in range(2):
+            raw[:, :, s + 2 * m] = (m + 1) * 100 + s
+    (reco_dir / '2dseq').write_bytes(raw.tobytes(order='F'))
+
+    scan = ScanToNifti(exp_dir)
+    assert scan.info.dataarray['axis_labels'] == ['spatial', 'spatial', 'slice', 'movie']
+    nii = scan.get_nifti1image(1, scale_mode='none')
+    assert nii.shape == (4, 4, 2, 7)
+    arr = np.asarray(nii.dataobj)
+    for m in range(7):
+        for s in range(2):
+            assert int(arr[0, 0, s, m]) == (m + 1) * 100 + s
+
+    # Case B: NR carries movie + cycles (NSLICES=2, NI=2, NR=12, n_movie=2).
+    ds_nr_movie = SimpleNamespace(
+        dim_type=['spatial', 'spatial', 'frame'],
+        shape_final=(16, 16, 24),
+        encoded_dim=2,
+        parameters={
+            'visu_pars': None,
+            'acqp': _Params({'NSLICES': 2, 'NI': 2, 'NR': 12, 'ACQ_n_movie_frames': 2}),
+        },
+        get=lambda k, d=None: d,
+    )
+    assert legacy_frame_layout(ds_nr_movie) == [('slice', 2), ('movie', 2), ('cycle', 6)]
+
+    # Case C: Unexplained frame count (e.g. cardiac cine with ACQ_n_movie_frames=1)
+    # must stay flat 'frame' instead of mixing slices.
+    ds_cine = SimpleNamespace(
+        dim_type=['spatial', 'spatial', 'frame'],
+        shape_final=(16, 16, 32),
+        encoded_dim=2,
+        parameters={
+            'visu_pars': None,
+            'acqp': _Params({'NSLICES': 4, 'NI': 32, 'NR': 1, 'ACQ_n_movie_frames': 1}),
+        },
+        get=lambda k, d=None: d,
+    )
+    assert legacy_frame_layout(ds_cine) == [('frame', 32)]
+
+    # Case D: Transparent delegation when brukerapi#237 already expanded dim_type.
+    ds_bapi237 = SimpleNamespace(
+        dim_type=['spatial', 'spatial', 'FG_SLICE', 'FG_MOVIE'],
+        shape_final=(16, 16, 2, 7),
+        encoded_dim=2,
+        parameters={'visu_pars': None, 'acqp': _Params({'NSLICES': 2, 'ACQ_n_movie_frames': 7})},
+        get=lambda k, d=None: d,
+    )
+    assert legacy_frame_layout(ds_bapi237) is None
+    assert axis_labels(ds_bapi237) == ['spatial', 'spatial', 'slice', 'movie']
+
+
+def test_review_multiecho_multipack_returns_indices_and_split_indices(tmp_path):
+    """Multi-echo x multi-package assembly must expose 0-based (echo_index, pack_index)
+    pairs via return_indices=True and metadata-only BaseMethods.get_split_indices."""
+    def _stub_scan(counts, dim=2):
+        info = SimpleNamespace(
+            slicepack={
+                'num_slice_packs': len(counts),
+                'num_slices_each_pack': counts,
+                'slice_order_scheme': 'Sequential',
+            },
+            cycle={'scan_time': 0.0},
+            dataarray={'slope': 1.0, 'offset': 0.0},
+            image={'dim': dim},
+        )
+        return SimpleNamespace(info=info, get_scaninfo=lambda reco_id=None: info)
+
+    aff0 = np.diag([1.0, 1.0, 2.0, 1.0])
+    aff1 = np.diag([1.0, 1.0, 3.0, 1.0])
+    aff1[:3, 3] = [10.0, 20.0, 30.0]
+
+    # 6 echoes x 2 packages (3 + 2 slices) -> 12 NiftiImageItem entries.
+    arr = np.zeros((4, 4, 5, 6), dtype=np.int16)
+    items = BaseMethods._assemble_nifti1image(
+        _stub_scan([3, 2], dim=2),
+        arr,
+        [aff0, aff1],
+        scale_mode='apply',
+        axis_labels=['spatial', 'spatial', 'slice', 'echo'],
+        return_indices=True,
+    )
+    assert len(items) == 12
+    assert all(isinstance(it, NiftiImageItem) for it in items)
+    assert [(it.echo_index, it.pack_index) for it in items] == [
+        (e, p) for e in range(6) for p in range(2)
+    ]
+    assert [it.image.shape for it in items] == [(4, 4, 3), (4, 4, 2)] * 6
+
+    # Single-echo multi-pack, multi-echo single-pack, and single-image cases.
+    mp_items = BaseMethods._assemble_nifti1image(
+        _stub_scan([3, 2], dim=2),
+        np.zeros((4, 4, 5), dtype=np.int16),
+        [aff0, aff1],
+        scale_mode='apply',
+        axis_labels=['spatial', 'spatial', 'slice'],
+        return_indices=True,
+    )
+    assert [(it.echo_index, it.pack_index) for it in mp_items] == [(None, 0), (None, 1)]
+
+    me_items = BaseMethods._assemble_nifti1image(
+        _stub_scan([5], dim=2),
+        arr,
+        aff0,
+        scale_mode='apply',
+        axis_labels=['spatial', 'spatial', 'slice', 'echo'],
+        return_indices=True,
+    )
+    assert [(it.echo_index, it.pack_index) for it in me_items] == [(e, None) for e in range(6)]
+
+    single_items = BaseMethods._assemble_nifti1image(
+        _stub_scan([5], dim=2),
+        np.zeros((4, 4, 5), dtype=np.int16),
+        aff0,
+        scale_mode='apply',
+        axis_labels=['spatial', 'spatial', 'slice'],
+        return_indices=True,
+    )
+    assert [(it.echo_index, it.pack_index) for it in single_items] == [(None, None)]
+
+    # End-to-end on-disk 2-echo x 2-package scan: verify get_split_indices matches
+    # get_nifti1image(return_indices=True) without reading 2dseq.
+    exp_dir = tmp_path / '1'
+    reco_dir = exp_dir / 'pdata' / '1'
+    reco_dir.mkdir(parents=True)
+    _write_minimal_acqp(exp_dir / 'acqp', dim=2, nslices=5, ni=10, nr=1, n_echo=2)
+    orient0 = '1 0 0 0 1 0 0 0 1'
+    orient1 = '0 1 0 0 0 1 1 0 0'
+    orient_all = ' '.join(([orient0] * 3 + [orient1] * 2) * 2)
+    pos_all = ' '.join(
+        f'0 0 {float(s)}' if s < 3 else f'{float(s - 3)} 0 0'
+        for _ in range(2) for s in range(5)
+    )
+    vp_text = (
+        '##TITLE=Parameter List\n##JCAMPDX=4.24\n##DATATYPE=Parameter Values\n'
+        '##$VisuVersion=3\n##$VisuSubjectType=Quadruped\n##$VisuSubjectPosition=Head_Prone\n'
+        '##$VisuCoreFrameCount=10\n##$VisuCoreDim=2\n##$VisuCoreSize=( 2 )\n4 4\n'
+        '##$VisuCoreDimDesc=( 2 )\nspatial spatial\n##$VisuCoreExtent=( 2 )\n8.0 8.0\n'
+        '##$VisuCoreFrameThickness=( 1 )\n1.0\n##$VisuCoreUnits=( 2, 65 )\n<mm> <mm>\n'
+        f'##$VisuCoreOrientation=( 10, 9 )\n{orient_all}\n'
+        f'##$VisuCorePosition=( 10, 3 )\n{pos_all}\n'
+        '##$VisuCoreDataSlope=( 1 )\n1.0\n##$VisuCoreDataOffs=( 1 )\n0.0\n'
+        '##$VisuCoreWordType=_16BIT_SGN_INT\n##$VisuCoreByteOrder=littleEndian\n'
+        '##$VisuCoreDiskSliceOrder=disk_normal_slice_order\n'
+        '##$VisuCoreSlicePacksDef=( 2 )\n(0, 3) (3, 2)\n'
+        '##$VisuCoreSlicePacksSlices=( 2 )\n(0, 3) (3, 2)\n'
+        '##$VisuCoreSlicePacksSliceDist=( 2 )\n1.0 1.0\n'
+        '##$VisuFGOrderDescDim=2\n##$VisuFGOrderDesc=( 2 )\n'
+        '(5, <FG_SLICE>, <desc>, 0, 0) (2, <FG_ECHO>, <desc>, 0, 0)\n'
+        '##END=\n'
+    )
+    (reco_dir / 'visu_pars').write_text(vp_text, encoding='utf-8')
+    (reco_dir / '2dseq').write_bytes(np.zeros(4 * 4 * 10, dtype='<i2').tobytes())
+
+    scan = ScanToNifti(exp_dir)
+    split_idx = BaseMethods.get_split_indices(scan, 1)
+    assert split_idx == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    disk_items = scan.get_nifti1image(1, return_indices=True)
+    assert [(it.echo_index, it.pack_index) for it in disk_items] == split_idx
+    assert [it.image.shape for it in disk_items] == [(4, 4, 3), (4, 4, 2), (4, 4, 3), (4, 4, 2)]
+
+
+def test_review_legacy_3d_without_grad_matrix_no_array_or_error(tmp_path):
+    """Legacy 3D scan without ACQ_grad_matrix must not raise ValueError on array `or`."""
+    class _NoGradDataset:
+        path = '2dseq'
+        shape_block = (64, 64, 64)
+
+        def __init__(self, params):
+            self.parameters = params
+
+        def slice_packages_index(self):
+            return [(0, 1)]
+
+        @property
+        def slice_distance(self):
+            raise RuntimeError('no affine')
+
+    # Array RECO_fov, IMND_fov, ACQ_fov, ACQ_slice_thick, and d3proc IM_SIZ.
+    acqp = _Params({
+        'ACQ_dim': 3,
+        'NSLICES': 1,
+        'ACQ_fov': np.array([25.6, 25.6, 25.6]),
+        'ACQ_slice_thick': np.array([256.0, 256.0]),
+    })
+    reco = _Params({
+        'RECO_fov': np.array([25.6, 25.6, 25.6]),
+        'RECO_size': np.array([64, 64, 64]),
+    })
+    d3proc = _Params({'IM_SIZ': np.array([64, 64, 64])})
+    ds = _NoGradDataset({'acqp': acqp, 'reco': reco, 'd3proc': d3proc})
+    sp = SlicePack(SimpleNamespace(
+        dataset=ds, visu_pars=None, method=None, acqp=acqp, reco=reco, d3proc=d3proc,
+    )).get_info()
+    assert sp['slice_distances_each_pack'] == pytest.approx([4.0])
+
+    # Fallback to IMND_fov / ACQ_fov arrays when RECO_fov is absent.
+    imnd = _Params({'IMND_fov': np.array([12.8, 12.8, 12.8])})
+    ds_imnd = _NoGradDataset({'acqp': acqp, 'imnd': imnd})
+    sp_imnd = SlicePack(SimpleNamespace(
+        dataset=ds_imnd, visu_pars=None, method=None, acqp=acqp, reco=None, imnd=imnd,
+    )).get_info()
+    assert sp_imnd['slice_distances_each_pack'] == pytest.approx([2.0])
+
+    # On-disk legacy 3D scan with ACQ_grad_matrix removed.
+    exp_dir = tmp_path / '13'
+    reco_dir = exp_dir / 'pdata' / '1'
+    reco_dir.mkdir(parents=True)
+    (exp_dir / 'acqp').write_text(
+        '##TITLE=Parameter List\n##JCAMPDX=4.24\n##DATATYPE=Parameter Values\n'
+        '##$ACQ_dim=3\n##$ACQ_dim_desc=( 3 )\nSpatial Spatial Spatial\n'
+        '##$NSLICES=1\n##$NI=1\n##$NR=1\n'
+        '##$ACQ_fov=( 3 )\n25.6 25.6 25.6\n##$ACQ_slice_thick=256.0\n##END=\n',
+        encoding='utf-8',
+    )
+    _write_minimal_reco(reco_dir / 'reco', size=(4, 4, 8), fov=(2.0, 2.0, 3.2))
+    _write_minimal_d3proc(reco_dir / 'd3proc', six=4, siy=4, siz=8)
+    (reco_dir / '2dseq').write_bytes(np.zeros(4 * 4 * 8, dtype='<i2').tobytes())
+
+    info = ScanToNifti(exp_dir).info
+    assert info.slicepack['slice_distances_each_pack'] == pytest.approx([4.0])
+
+
+def test_review_loader_parse_json_does_not_mutate_cached_visu_pars(tmp_path):
+    """BrukerLoader._parse_json must inherit shared Visu metadata without mutating
+    the cached Dataset.parameters['visu_pars'] on a derived reconstruction."""
+    study_dir = tmp_path / 'study'
+    exp_dir = study_dir / '2'
+    reco1 = exp_dir / 'pdata' / '1'
+    reco2 = exp_dir / 'pdata' / '2'
+    reco1.mkdir(parents=True)
+    reco2.mkdir(parents=True)
+    (study_dir / 'subject').write_text(
+        '##TITLE=Parameter List\n##JCAMPDX=4.24\n##DATATYPE=Parameter Values\n'
+        '##$SUBJECT_id=<sub01>\n##END=\n',
+        encoding='utf-8',
+    )
+    _write_minimal_acqp(exp_dir / 'acqp', dim=2, nslices=2, ni=2)
+    _write_visu_pars(
+        reco1 / 'visu_pars', size=(4, 4), frame_count=2, fg_order=[(2, 'FG_SLICE')],
+        extra=(
+            '##$VisuGroupDepVals=( 1 )\n(<VisuAcqDiffusionBMatrix>, 0)\n'
+            '##$VisuAcqDiffusionBMatrix=( 2, 9 )\n'
+            '0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0\n'
+            '##$VisuManufacturer=<Bruker BioSpin MRI GmbH>\n'
+            '##$VisuAcqGradEncoding=( 2 )\nread_enc phase_enc\n'
+        ),
+    )
+    _write_visu_pars(
+        reco2 / 'visu_pars', size=(4, 4), frame_count=2, fg_order=[(2, 'FG_DTI')],
+    )
+    (reco1 / '2dseq').write_bytes(np.ones(32, dtype='<i2').tobytes())
+    (reco2 / '2dseq').write_bytes(np.ones(32, dtype='<i2').tobytes())
+
+    ldr = BrukerLoader(study_dir)
+    keys_before = set(ldr.get_visu_pars(2, 2))
+    parsed = ldr._parse_json(2, 2)
+    assert set(ldr.get_visu_pars(2, 2)) == keys_before
+    assert parsed.get('Manufacturer') == 'Bruker BioSpin MRI GmbH'
+
+
+def test_review_header_temporal_allowlist_and_size1_flow():
+    """Temporal 4D stacks with a size-1 flow placeholder keep pixdim[4],
+    while non-trivial FG_FLOW stacks omit pixdim[4] and slice_duration."""
+    info_cine = SimpleNamespace(
+        slicepack={'slice_order_scheme': 'Sequential', 'num_slices_each_pack': [1]},
+        cycle={'scan_time': 600000.0},
+        dataarray={
+            'slope': 1.0,
+            'offset': 0.0,
+            'axis_labels': ['spatial', 'spatial', 'slice', 'flow', 'movie', 'cycle'],
+            'frame_groups': [('flow', 1), ('movie', 5), ('cycle', 10)],
+        },
+        image={'dim': 2},
+    )
+    nii_cine = nib.Nifti1Image(np.zeros((4, 4, 1, 50), dtype=np.int16), np.eye(4))
+    out_cine = Header(scaninfo=info_cine, nifti1image=nii_cine, scale_mode='apply').get()
+    assert out_cine.header.get_xyzt_units() == ('mm', 'sec')
+    assert float(out_cine.header['pixdim'][4]) == pytest.approx(12.0)
+
+    info_flow = SimpleNamespace(
+        slicepack={'slice_order_scheme': 'Interlaced', 'num_slices_each_pack': [1]},
+        cycle={'scan_time': 122880.0},
+        dataarray={
+            'slope': 1.0,
+            'offset': 0.0,
+            'axis_labels': ['spatial', 'spatial', 'slice', 'flow'],
+            'frame_groups': [('flow', 2)],
+        },
+        image={'dim': 2},
+    )
+    nii_flow = nib.Nifti1Image(np.zeros((4, 4, 1, 2), dtype=np.int16), np.eye(4))
+    out_flow = Header(scaninfo=info_flow, nifti1image=nii_flow, scale_mode='apply').get()
+    assert out_flow.header.get_xyzt_units() == ('mm', 'unknown')
+    assert float(out_flow.header['pixdim'][4]) == pytest.approx(1.0)
+    assert float(out_flow.header['slice_duration']) == pytest.approx(0.0)
+
+
+def test_review_multipack_slice_code_from_obj_order_list_and_per_pack_reverse():
+    """Multi-package slice_code derives per-package parity from PVM_ObjOrderList
+    and applies per-package disk_reverse_slice_order flags independently."""
+    order_3x5 = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13]
+
+    def _pack_code(pack_idx, rev_each, order_list=order_3x5):
+        info = SimpleNamespace(
+            slicepack={
+                'num_slice_packs': 3,
+                'num_slices_each_pack': [5, 5, 5],
+                'slice_order_scheme': 'Interlaced',
+                'slice_order_list': order_list,
+                'reverse_slice_order': any(rev_each),
+                'reverse_slice_order_each_pack': rev_each,
+            },
+            cycle={'scan_time': 0.0},
+            dataarray={'slope': 1.0, 'offset': 0.0},
+            image={'dim': 2},
+        )
+        nii = nib.Nifti1Image(np.zeros((4, 4, 5), dtype=np.int16), np.eye(4))
+        return int(Header(scaninfo=info, nifti1image=nii, scale_mode='apply', pack_index=pack_idx).get().header['slice_code'])
+
+    # Normal 3x5 Interlaced: pack 0 = ALT_INC (3), pack 1 = ALT_INC2 (5), pack 2 = ALT_INC (3).
+    assert [_pack_code(p, [False, False, False]) for p in range(3)] == [3, 5, 3]
+    # Only pack 1 reversed: pack 1 local [1,3,0,2,4] flips to [3,1,4,2,0] = ALT_DEC2 (6).
+    assert [_pack_code(p, [False, True, False]) for p in range(3)] == [3, 6, 3]
+    # Packs 0 and 2 reversed, pack 1 normal: [ALT_DEC (4), ALT_INC2 (5), ALT_DEC (4)].
+    assert [_pack_code(p, [True, False, True]) for p in range(3)] == [4, 5, 4]
+
+    # Multi-package Interlaced without PVM_ObjOrderList writes 0 (unknown) and warns.
+    with pytest.warns(UserWarning, match='slice_code'):
+        assert _pack_code(1, [False, False, False], order_list=None) == 0
+
+    # SlicePack parses per-package VisuCoreDiskSliceOrder arrays without collapsing to all-True.
+    ds = SimpleNamespace(
+        slice_distance=[2.0, 2.0],
+        slice_packages_index=lambda: [(0, 3), (3, 2)],
+    )
+    vp = _Params({
+        'VisuCoreDiskSliceOrder': np.array([
+            'disk_normal_slice_order',
+            'disk_reverse_slice_order',
+        ]),
+    })
+    method = _Params({
+        'PVM_ObjOrderScheme': 'Interlaced',
+        'PVM_ObjOrderList': np.array([0, 2, 4, 1, 3]),
+    })
+    sp = SlicePack(SimpleNamespace(dataset=ds, visu_pars=vp, method=method)).get_info()
+    assert sp['reverse_slice_order_each_pack'] == [False, True]
+    assert sp['reverse_slice_order'] is True
+    assert sp['slice_order_list'] == [0, 2, 4, 1, 3]
+
+
+# ---------------------------------------------------------------------------
+# Data regression tests against public Zenodo 4048286 (auto-marked `data`)
+# ---------------------------------------------------------------------------
+
+def test_review_zenodo_4048286_expno12_without_visu_pars_matches_with_visu_pars(h2_study, tmp_path):
+    """Zenodo 4048286 expno 12 (2 slices x 7 movie frames) converted without
+    visu_pars must match the visu_pars conversion identically (0 raw voxel diff)."""
+    import shutil
+
+    dst = tmp_path / '12'
+    shutil.copytree(h2_study / '12', dst)
+
+    nii_with_raw = ScanToNifti(dst).get_nifti1image(1, scale_mode='none')
+    nii_with_scaled = ScanToNifti(dst).get_nifti1image(1, scale_mode='apply')
+
+    (dst / 'pdata' / '1' / 'visu_pars').unlink()
+    if (dst / 'visu_pars').exists():
+        (dst / 'visu_pars').unlink()
+
+    nii_without_raw = ScanToNifti(dst).get_nifti1image(1, scale_mode='none')
+    nii_without_scaled = ScanToNifti(dst).get_nifti1image(1, scale_mode='apply')
+
+    assert nii_with_raw.shape == nii_without_raw.shape == (128, 128, 2, 7)
+    assert np.array_equal(np.asarray(nii_with_raw.dataobj), np.asarray(nii_without_raw.dataobj))
+    assert np.allclose(
+        np.asarray(nii_with_scaled.dataobj, dtype=float),
+        np.asarray(nii_without_scaled.dataobj, dtype=float),
+        rtol=1e-7,
+        atol=1e-6,
+    )
+    assert np.allclose(nii_with_raw.affine, nii_without_raw.affine, atol=1e-12)
+
+
+def test_review_zenodo_4048286_expno11_flow_omits_pixdim4(h2_study):
+    """Zenodo 4048286 expno 11 (FG_FLOW, 2 encodings) must omit pixdim[4] and slice_duration."""
+    nii = ScanToNifti(h2_study / '11').get_nifti1image(1)
+    assert nii.shape == (512, 512, 1, 2)
+    assert nii.header.get_xyzt_units() == ('mm', 'unknown')
+    assert float(nii.header['pixdim'][4]) == pytest.approx(1.0)
+    assert float(nii.header['slice_duration']) == pytest.approx(0.0)
+
+
+def test_review_zenodo_4048286_expno1_multipack_slice_codes(h2_study):
+    """Zenodo 4048286 expno 1 (3x5 Interlaced) must emit slice_code [3, 5, 3]."""
+    items = ScanToNifti(h2_study / '1').get_nifti1image(1, return_indices=True)
+    assert [(it.echo_index, it.pack_index) for it in items] == [(None, 0), (None, 1), (None, 2)]
+    assert [int(it.image.header['slice_code']) for it in items] == [3, 5, 3]

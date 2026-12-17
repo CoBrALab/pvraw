@@ -190,7 +190,10 @@ def _legacy_2dseq_geometry(dataset):
     offs = [np.zeros(1) if v is None else v for v in (read_off, phase_off, slice_off)]
 
     sepn = _safe_float_array(get_value(acqp, 'ACQ_slice_sepn'))
-    thick = _safe_float_array(get_value(acqp, 'ACQ_slice_thick') or get_value(imnd, 'IMND_slice_thick'))
+    thick_raw = get_value(acqp, 'ACQ_slice_thick')
+    if thick_raw is None:
+        thick_raw = get_value(imnd, 'IMND_slice_thick')
+    thick = _safe_float_array(thick_raw)
     thick_val = float(thick[0]) if (thick is not None and thick[0] > 0) else 1.0
 
     # Group consecutive slices sharing the same gradient orientation into packages.
@@ -263,7 +266,9 @@ def _legacy_2dseq_geometry(dataset):
 
 
 def _legacy_2dseq_affines(dataset):
-    """Derive DICOM LPS 4x4 affine(s) for legacy PV2.x-3.x 2dseq without visu_pars."""
+    """TEMPORARY ADR 0002 fallback: derive DICOM LPS 4x4 affine(s) for legacy
+    PV2.x-3.x 2dseq without ``visu_pars`` pending isi-nmr/brukerapi-python#237.
+    """
     _, affines = _legacy_2dseq_geometry(dataset)
     return affines[0] if len(affines) == 1 else affines
 

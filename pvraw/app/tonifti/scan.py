@@ -85,18 +85,21 @@ class ScanToNifti(Scan, BaseMethods):
     def update_nifti1header(self,
                             nifti1obj: Nifti1Image,
                             reco_id: int | None = None,
-                            scale_mode: Literal['header', 'apply', 'none'] | None = None):
+                            scale_mode: Literal['header', 'apply', 'none'] | None = None,
+                            pack_index: int = 0):
         scale_mode = scale_mode or self.scale_mode
-        return super().update_nifti1header(self, nifti1obj, reco_id, scale_mode)
+        return super().update_nifti1header(self, nifti1obj, reco_id, scale_mode, pack_index=pack_index)
 
     def get_nifti1image(self,
                         reco_id: int | None = None,
                         scale_mode: Literal['header', 'apply', 'none'] | None = None,
                         subj_type: str | None = None,
-                        subj_position: str | None = None):
+                        subj_position: str | None = None,
+                        return_indices: bool = False):
         scale_mode = scale_mode or self.scale_mode
         return super().get_nifti1image(self,
                                        reco_id,
                                        scale_mode,
                                        subj_type,
-                                       subj_position)
+                                       subj_position,
+                                       return_indices=return_indices)
