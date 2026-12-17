@@ -15,11 +15,31 @@ ERROR_MESSAGES = {
 #   If 'Equation' in key: each key assigned as local variable and test in Equation will be executed to return the value
 #   Else, new key - value dictionary will be return (for the cases with sub-keys)
 # If string is entered as value, The value of given parameter will be parsed from parameter files
+# Gyromagnetic ratios (gamma / 2pi) in MHz/T (equivalently kHz/mT) used for
+# B0 derivation from Larmor frequency and for X-nucleus spoiler moments.
+_GYRO_MHZ_PER_T = {
+    '1H': 42.5774785, 'H_1': 42.5774785,
+    '2H': 6.53590, 'H_2': 6.53590,
+    '3He': 32.434, 'He_3': 32.434,
+    '7Li': 16.546, 'Li_7': 16.546,
+    '13C': 10.7084, 'C_13': 10.7084,
+    '15N': 4.316, 'N_15': 4.316,
+    '17O': 5.7716, 'O_17': 5.7716,
+    '19F': 40.0776, 'F_19': 40.0776,
+    '23Na': 11.2686, 'Na_23': 11.2686,
+    '31P': 17.2515, 'P_31': 17.2515,
+    '129Xe': 11.777, 'Xe_129': 11.777,
+}
+_GYRO_TABLE_EXPR = repr(_GYRO_MHZ_PER_T)
+
 COMMON_META_REF = {
     'Manufacturer': ['VisuManufacturer', 'ORIGIN'],
-    'ManufacturersModelName': ['VisuStation', 'INSTRUM'],
-    'DeviceSerialNumber': {'SN': 'VisuSystemOrderNumber', 'Equation': 'str(SN)'},  # BIDS type: string
-    'StationName': ['VisuStation', 'INSTRUM'],
+    'ManufacturersModelName': ['VisuStation', 'ACQ_station', 'INSTRUM'],
+    'DeviceSerialNumber': {
+        'SN': ['VisuSystemOrderNumber', 'ACQ_system_order_number'],
+        'Equation': 'str(SN)',
+    },  # BIDS type: string
+    'StationName': ['VisuStation', 'ACQ_station', 'INSTRUM'],
     # BIDS RECOMMENDED scanner field is plural 'SoftwareVersions' (DICOM
     # 0018,1020); the singular 'SoftwareVersion' is the stimulus-presentation
     # field. ACQ_sw_version is the PV5.1 / legacy fallback.
@@ -33,11 +53,7 @@ COMMON_META_REF = {
             'Freq': ['VisuAcqImagingFrequency', 'BF1', 'IMND_bf1'],
             'Nuc': ['VisuAcqImagedNucleus', 'NUCLEUS', 'PVM_Nucleus1', 'NUC1', 'IMND_nucleus', 0],
             'Equation': (
-                "float(Freq) / {'1H': 42.5774785, 'H_1': 42.5774785, "
-                "'2H': 6.53590, 'H_2': 6.53590, '3He': 32.434, '7Li': 16.546, "
-                "'13C': 10.7084, 'C_13': 10.7084, '15N': 4.316, '17O': 5.7716, "
-                "'19F': 40.0776, 'F_19': 40.0776, '23Na': 11.2686, 'Na_23': 11.2686, "
-                "'31P': 17.2515, 'P_31': 17.2515, '129Xe': 11.777}"
+                f"float(Freq) / {_GYRO_TABLE_EXPR}"
                 "['1H' if Nuc == 0 else str(Nuc).strip('<>')] if float(Freq) > 0 else None"
             ),
         },
@@ -94,10 +110,12 @@ COMMON_META_REF = {
     # Bruker's only parallel-imaging implementation is GRAPPA (k-space, auto-
     # calibrated -- PVM_EpiGrappaThresh/Coefficients). There is no image-domain
     # PPI, so this is never SENSE. Emitted only where the scan is accelerated.
-    'ParallelAcquisitionTechnique': {
-        'P': 'PVM_EncPpi',
-        'Equation': "'GRAPPA' if np.max(np.atleast_1d(P)) > 1 else None",
-    },
+    'ParallelAcquisitionTechnique': [
+        {'P': 'PVM_EncPpi',
+         'Equation': "'GRAPPA' if np.max(np.atleast_1d(P)) > 1 else None"},
+        {'P': 'PVM_EncPpiAccel1',
+         'Equation': "'GRAPPA' if float(P) > 1 else None"},
+    ],
     # PV7/PV360 only; absent from the PV5.1 and PV6 headers entirely.
     'MultibandAccelerationFactor': 'PVM_MbEncAccelFactor',
     # Phase-axis partial-Fourier fraction = 1/accel: Bruker PVM_EncPft[1] /
@@ -132,27 +150,64 @@ COMMON_META_REF = {
         {'key': 'VisuAcqGradEncoding', 'where': 'phase_enc'},
         'VisuAcqImagePhaseEncDir',
     ],
-    # EPI echo spacing (seconds), reduced by the in-plane parallel factor.
-    # PVM_EpiEchoSpacing (ms) is Bruker's console echo spacing; it is absent
-    # for non-EPI sequences, so this field is emitted only where it applies
-    # (the old 1/(EncMatrix*PixelBandwidth) basis returned the ADC sample dwell,
-    # ~readout-matrix times too small, on every sequence).
+    # EPI effective echo spacing (seconds), accounting for in-plane parallel
+    # acceleration, multi-shot segmentation (NSegments / PVM_EpiNShots),
+    # double-sampling (PVM_EpiCombine == 'Yes', where phase blips step every 2nd
+    # echo), and phase-axis reconstruction interpolation (PVM_Matrix[1] /
+    # VisuCoreSize[PE], per BIDS EffectiveEchoSpacing definition). Matches
+    # 1 / PVM_EpiEffBandwidth on un-interpolated corpus EPI scans
+    # (FILE_FORMAT.md 4.2, 6.2). Absent for non-EPI sequences.
     'EffectiveEchoSpacing': {
         'ES': 'PVM_EpiEchoSpacing',
         'ACC': ['PVM_EncPpiAccel1', {'key': 'PVM_EncPpi', 'idx': 1}, 1],
-        'Equation': '(ES/1000.0)/ACC',
+        'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
+        'COMB': ['PVM_EpiCombine', 0],
+        'NMAT': [{'key': 'PVM_Matrix', 'idx': 1}, 0],
+        'NPE': [
+            {'key': 'VisuCoreSize', 'idx': {'key': 'VisuAcqGradEncoding', 'where': 'phase_enc'}},
+            0,
+        ],
+        'Equation': (
+            '(((2.0 if str(COMB) == "Yes" else 1.0) * (float(ES) / 1000.0)) '
+            '/ (max(float(ACC), 1.0) * max(float(SHOTS), 1.0))) '
+            '* ((float(NMAT) / float(NPE)) if (float(NMAT) > 0 and float(NPE) > 0) else 1.0)'
+        ),
     },
-    # FSL/BIDS TotalReadoutTime = EffectiveEchoSpacing * (ReconMatrixPE - 1),
-    # ReconMatrixPE = PVM_Matrix on the phase axis. EPI only (PVM_EpiEchoSpacing).
+    # FSL/BIDS TotalReadoutTime = EffectiveEchoSpacing * (ReconMatrixPE - 1).
+    # VisuCoreSize is in post-transposition image-axis order (matching
+    # VisuAcqGradEncoding), whereas PVM_Matrix is always in pre-transposition
+    # logical [read, phase1, (phase2)] order (FILE_FORMAT.md 4.2, 6.9, 7.9).
+    # Scaling by PVM_Matrix[1] / VisuCoreSize[PE] keeps TotalReadoutTime consistent
+    # with EffectiveEchoSpacing when reconstruction interpolates the phase axis.
     'TotalReadoutTime': {
         'ES': 'PVM_EpiEchoSpacing',
         'ACC': ['PVM_EncPpiAccel1', {'key': 'PVM_EncPpi', 'idx': 1}, 1],
-        'NPE': {'key': 'PVM_Matrix', 'idx': [{'key': 'VisuAcqGradEncoding', 'where': 'phase_enc'}, 1]},
-        'Equation': '((ES/1000.0)/ACC)*(NPE-1)',
+        'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
+        'COMB': ['PVM_EpiCombine', 0],
+        'NMAT': [{'key': 'PVM_Matrix', 'idx': 1}, 0],
+        'NPE': [
+            {'key': 'VisuCoreSize', 'idx': {'key': 'VisuAcqGradEncoding', 'where': 'phase_enc'}},
+            {'key': 'PVM_Matrix', 'idx': 1},
+        ],
+        'Equation': (
+            '((((2.0 if str(COMB) == "Yes" else 1.0) * (float(ES) / 1000.0)) '
+            '/ (max(float(ACC), 1.0) * max(float(SHOTS), 1.0))) '
+            '* ((float(NMAT) / float(NPE)) if (float(NMAT) > 0 and float(NPE) > 0) else 1.0)) '
+            '* (int(NPE) - 1)'
+        ),
     },
     # TIMING_PARAMETERS
-    'EchoTime': {'TE': ['VisuAcqEchoTime', 'ACQ_echo_time', 'IMND_echo_time'],
-                 'Equation': 'np.array(TE, dtype=float)/1000'},
+    # Collapse uniform arrays (e.g. PV360 derived ISA / reformatted recos that
+    # repeat a single TE per frame) to a scalar float; keep distinct multi-echo
+    # lists for per-echo splitting in save_json.
+    'EchoTime': {
+        'TE': ['VisuAcqEchoTime', 'ACQ_echo_time', 'IMND_echo_time'],
+        'Equation': (
+            '(lambda a: None if a.size == 0 else '
+            '(float(a.flat[0]) if np.unique(a).size == 1 else a.tolist()))'
+            '(np.asarray(TE, dtype=float) / 1000.0)'
+        ),
+    },
     # BIDS wants a single number in SECONDS. Bruker VisuAcqInversionTime is in
     # ms, and is an array for multi-TI (e.g. Look-Locker) sequences -> convert
     # scalar or uniform-value arrays to seconds; leave genuinely multi-TI unset.
@@ -225,23 +280,61 @@ COMMON_META_REF = {
     # keeps its last value otherwise (1 ms throughout the corpus, with the module Off).
     'DelayAfterTrigger': {'M': 'PVM_TriggerModule', 'D': 'PVM_TriggerDelay',
                           'Equation': "D/1000.0 if M == 'On' else None"},
-    # One acquisition time per reconstructed slice (seconds). ACQ_obj_order is
-    # the slice acquisition order; argsort inverts it to each slice's time.
-    # Emit only when the order length equals the multi-slice count (NSLICES) and
-    # neither multiband acceleration nor sparse inter-volume PackDel invalidates
-    # uniform TR/NS spacing. save_json additionally drops it if the length ever
-    # disagrees with the written NIfTI's slice dimension.
+    # One acquisition time per reconstructed slice (seconds). Prefer
+    # PVM_ObjOrderList (always length NSLICES, even on multi-echo/multi-object
+    # scans where NI > NSLICES makes ACQ_obj_order longer; FILE_FORMAT.md 4.2,
+    # 5.4), falling back to ACQ_obj_order. Guard against sequential-slice
+    # methods (e.g. FISP, B1Map, UTE, T1_EPI, AngioMode FLASH) where slices do
+    # not interleave inside one TR: omit when TR / NS <= max(TE) (physically
+    # impossible to fit all slices in one TR) or when scan time carries an
+    # extra factor of NS relative to TR * lines * averages * repetitions. For
+    # 2D disk_reverse_slice_order, brukerapi flips FG_SLICE in memory so voxel
+    # k=0 holds slice NS-1; reverse the timing array to match reconstructed order.
     'SliceTiming': {
         'TR': ['VisuAcqRepetitionTime', 'ACQ_repetition_time'],
-        'Order': 'ACQ_obj_order',
+        'Order': ['PVM_ObjOrderList', 'ACQ_obj_order'],
         'NS': 'NSLICES',
+        'TE': ['VisuAcqEchoTime', 'ACQ_echo_time', 0.0],
+        'ST': ['VisuAcqScanTime', 'PVM_ScanTime', 0.0],
+        'EPI': ['PVM_EpiEchoSpacing', 0.0],
+        'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
+        'NPRO': ['NPro', 'PVM_SpiralNbOfInterleaves', 0],
+        'NPE': [
+            {'key': 'PVM_EncMatrix', 'idx': 1},
+            {'key': 'PVM_Matrix', 'idx': 1},
+            {'key': 'ACQ_size', 'idx': 1},
+            0,
+        ],
+        'RF': ['PVM_RareFactor', 1],
+        'NA': ['PVM_NAverages', 'NA', 1],
+        'NRM': ['PVM_NRepetitions', 1],
+        'NRA': ['NR', 1],
+        'NDIFF': ['PVM_DwNDiffExp', 1],
         'MB': ['PVM_MbEncAccelFactor', 1],
         'PD': ['PackDel', 0.0],
+        'DSO': ['VisuCoreDiskSliceOrder', 0],
+        'DIM': ['VisuCoreDim', 2],
         'Equation': (
-            '(np.argsort(np.asarray(Order)) * '
-            '(float(np.asarray(TR, dtype=float).flat[0])/1000.0/NS)).tolist() '
-            'if (NS is not None and NS > 1 and np.size(Order) == NS '
+            '(lambda tr, ns, te_max, st, lines, na, reps, order, rev: '
+            'None if ((te_max > 0.0 and tr / ns <= te_max) '
+            'or (st > 0.0 and lines > 0.0 and st >= 0.8 * ns * tr * lines * na * reps)) '
+            'else ((lambda t: t[::-1].tolist() if rev else t.tolist())('
+            'np.argsort(np.asarray(order)) * (tr / 1000.0 / ns))))('
+            'float(np.asarray(TR, dtype=float).flat[0]), '
+            'int(NS), '
+            'float(np.max(np.atleast_1d(np.asarray(TE, dtype=float)))) if np.size(TE) > 0 else 0.0, '
+            'float(np.asarray(ST, dtype=float).flat[0]) if np.size(ST) > 0 else 0.0, '
+            '(max(float(SHOTS), 1.0) if float(np.asarray(EPI, dtype=float).flat[0]) > 0.0 '
+            'else (float(NPRO) if float(NPRO) > 0.0 '
+            'else (float(NPE) / max(float(RF), 1.0) if float(NPE) > 0.0 else 0.0))), '
+            'max(float(NA), 1.0), '
+            'max(max(float(NRM), 1.0) * max(float(NDIFF), 1.0), max(float(NRA), 1.0)), '
+            'Order, '
+            'int(DIM) == 2 and "reverse" in str(DSO).lower()) '
+            'if (NS is not None and int(NS) > 1 and int(DIM) == 2 '
+            'and np.size(Order) == int(NS) '
             'and np.unique(np.asarray(TR, dtype=float)).size == 1 '
+            'and float(np.asarray(TR, dtype=float).flat[0]) > 0.0 '
             'and float(MB) <= 1 and float(PD) <= 0.001) else None'
         ),
     },
@@ -249,16 +342,24 @@ COMMON_META_REF = {
     # multi-slice data, else unset. (BIDS requires a string i/j/k, not the
     # integer the old where/len mapping produced.)
     'SliceEncodingDirection': {'NS': 'NSLICES', 'Equation': "'k' if (NS and NS > 1) else None"},
-    # Receiver dwell time per readout point (seconds) = 1/bandwidth. Guard SWh > 0
-    # because PV360 3.4+ writes SW_h = 0 and records job bandwidth in ACQ_jobs[0][5]
-    # (FILE_FORMAT.md 5.6).
+    # Receiver dwell time per readout point (seconds) = 1/bandwidth. Check
+    # PVM_SpecSWH first (spectroscopy methods leave an unused PVM_EffSWh=50000
+    # default in method), then active ACQ_jobs (scanSize = row[0] > 0, guarding
+    # inactive jobs that carry dummy swh = 100 Hz; FILE_FORMAT.md 3.3, 5.3),
+    # then PVM_EffSWh / SW_h (> 0, since PV360 3.4+ writes SW_h = 0) / IMND_sw_h.
     'DwellTime': [
+        {'SWh': 'PVM_SpecSWH',
+         'Equation': '1.0 / float(np.asarray(SWh, dtype=float).flat[0]) '
+                     'if (np.size(SWh) > 0 and float(np.asarray(SWh, dtype=float).flat[0]) > 0) else None'},
+        {'J': 'ACQ_jobs',
+         'Equation': (
+             '(lambda rows: next((1.0 / float(r[5]) for r in rows '
+             'if len(r) > 5 and float(r[0]) > 0 and float(r[5]) > 0), None))'
+             '(J if (isinstance(J, (list, tuple, np.ndarray)) and len(J) > 0 '
+             'and isinstance(J[0], (list, tuple, np.ndarray))) else [J])'
+         )},
         {'SWh': 'PVM_EffSWh', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
         {'SWh': 'SW_h', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
-        {'J': 'ACQ_jobs',
-         'Equation': '1.0 / float(np.atleast_2d(J)[0][5]) '
-                     'if (np.atleast_2d(J).shape[1] > 5 and float(np.atleast_2d(J)[0][5]) > 0) else None'},
-        {'SWh': 'PVM_SpecSWH', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
         {'SWh': 'IMND_sw_h', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
     ],
     # RF_AND_CONTRAST, SLICE_ACCELERATION
@@ -276,6 +377,9 @@ COMMON_META_REF = {
     # multi-offset frequency list in separate method parameters (e.g.
     # MT_Offsets_NoM0, Cest_Offsets, PVM_ppgFreqList1), where PVM_MagTransOffset
     # holds an unused default rather than the acquired saturation offsets.
+    # For SatTrans, prefer PVM_SatTransFL (always Hz) over PVM_SatTransFreqValues,
+    # whose unit is governed by PVM_SatTransFreqUnit ('unit_hz' vs 'unit_ppm');
+    # when only PVM_SatTransFreqValues is available in ppm, convert via Larmor frequency.
     'MTOffsetFrequency': [
         {
             'ON': 'PVM_MagTransOnOff',
@@ -295,9 +399,22 @@ COMMON_META_REF = {
         },
         {
             'ON': 'PVM_SatTransOnOff',
-            'V': ['PVM_SatTransFreqValues', 'PVM_SatTransFL'],
+            'V': 'PVM_SatTransFL',
             'Equation': (
                 "float(np.asarray(V, dtype=float).flat[0]) "
+                "if (ON == 'On' and float(np.asarray(V, dtype=float).flat[0]) != 0.0 "
+                "and np.unique(np.asarray(V, dtype=float)).size == 1) else None"
+            ),
+        },
+        {
+            'ON': 'PVM_SatTransOnOff',
+            'V': 'PVM_SatTransFreqValues',
+            'UNIT': ['PVM_SatTransFreqUnit', 0],
+            'FREQ': ['VisuAcqImagingFrequency', 'BF1', 'IMND_bf1', 0.0],
+            'Equation': (
+                "(float(np.asarray(V, dtype=float).flat[0]) * float(FREQ) "
+                "if (str(UNIT) == 'unit_ppm' and float(FREQ) > 0) else "
+                "(float(np.asarray(V, dtype=float).flat[0]) if str(UNIT) != 'unit_ppm' else None)) "
                 "if (ON == 'On' and float(np.asarray(V, dtype=float).flat[0]) != 0.0 "
                 "and np.unique(np.asarray(V, dtype=float)).size == 1) else None"
             ),
@@ -374,28 +491,43 @@ COMMON_META_REF = {
     # and D[12] = ReadSpoiler.dur - RewGradDur, so the two pulse-program delays sum
     # to `dur`, with the ramp-off (d3) excluded -- exactly BIDS's "ramp-up plus
     # plateau". The struct is (automatic, spoil, dur[ms], ampl[% of maximum]).
+    # Field 0 is 'Yes' for auto-calculated spoilers and 'No' for manual ones; a
+    # disabled spoiler carries ampl == 0 (or dur <= 0), so gate both duration
+    # and moment on dur > 0 and ampl != 0.
     'SpoilingGradientDuration': [
-        {'S': 'ReadSpoiler', 'Equation': 'float(np.atleast_2d(S)[0][2])/1000.0'},
-        {'S': 'RepetitionSpoiler', 'Equation': 'float(np.atleast_2d(S)[0][2])/1000.0'},
+        {'S': 'ReadSpoiler',
+         'Equation': '(lambda r: float(r[2]) / 1000.0 if (float(r[2]) > 0 and float(r[3]) != 0) else None)'
+                     '(np.atleast_2d(S)[0])'},
+        {'S': 'RepetitionSpoiler',
+         'Equation': '(lambda r: float(r[2]) / 1000.0 if (float(r[2]) > 0 and float(r[3]) != 0) else None)'
+                     '(np.atleast_2d(S)[0])'},
     ],
     # Zeroth moment of that lobe in mT.s/m: amplitude (a percentage of the maximum
-    # gradient) times duration. PVM_GradCalConst is the full-scale gradient in Hz/mm,
-    # so Gmax[mT/m] = GradCalConst / (gamma/2pi) * 1000.
-    #
-    # Verified rather than trusted, because nothing records the moment itself. The
-    # struct's `spoil` field states the intended dephasing in CYCLES PER PIXEL, so
-    # gamma * moment * voxel_size must reproduce it -- and it does, exactly, on every
-    # corpus scan that declares either spoiler: 2.000 for the FLASH family against
-    # the read voxel size, and 2.5/4.0/8.0 for the RARE family against slice
-    # thickness, across nine methods and two ParaVision versions. See the round-trip
-    # test in tests/10_bids_metadata_test.py.
+    # gradient) times duration. PVM_GradCalConst is the full-scale gradient in
+    # Hz/mm for the channel-1 nucleus (PVM_Nucleus1; FILE_FORMAT.md 4.2), so
+    # Gmax[mT/m] = GradCalConst / (gamma_MHz_per_T) and moment = (ampl/100) *
+    # Gmax * (dur/1000).
     'SpoilingGradientMoment': [
-        {'S': 'ReadSpoiler', 'G': 'PVM_GradCalConst',
-         'Equation': '(float(np.atleast_2d(S)[0][3])/100.0) * (G/42577.478*1000.0) '
-                     '* (float(np.atleast_2d(S)[0][2])/1000.0)'},
-        {'S': 'RepetitionSpoiler', 'G': 'PVM_GradCalConst',
-         'Equation': '(float(np.atleast_2d(S)[0][3])/100.0) * (G/42577.478*1000.0) '
-                     '* (float(np.atleast_2d(S)[0][2])/1000.0)'},
+        {
+            'S': 'ReadSpoiler',
+            'G': 'PVM_GradCalConst',
+            'Nuc': ['PVM_Nucleus1', 'VisuAcqImagedNucleus', 'NUCLEUS', 'NUC1', 'IMND_nucleus', 0],
+            'Equation': (
+                f'(lambda r, g, gm: (abs(float(r[3])) / 100.0) * (float(g) / gm) * (float(r[2]) / 1000.0) '
+                f'if (gm and float(r[2]) > 0 and float(r[3]) != 0) else None)'
+                f'(np.atleast_2d(S)[0], G, {_GYRO_TABLE_EXPR}.get("1H" if Nuc == 0 else str(Nuc).strip("<>")))'
+            ),
+        },
+        {
+            'S': 'RepetitionSpoiler',
+            'G': 'PVM_GradCalConst',
+            'Nuc': ['PVM_Nucleus1', 'VisuAcqImagedNucleus', 'NUCLEUS', 'NUC1', 'IMND_nucleus', 0],
+            'Equation': (
+                f'(lambda r, g, gm: (abs(float(r[3])) / 100.0) * (float(g) / gm) * (float(r[2]) / 1000.0) '
+                f'if (gm and float(r[2]) > 0 and float(r[3]) != 0) else None)'
+                f'(np.atleast_2d(S)[0], G, {_GYRO_TABLE_EXPR}.get("1H" if Nuc == 0 else str(Nuc).strip("<>")))'
+            ),
+        },
     ],
     # WATER SUPPRESSION
     # The flag and the mode disagree in real data -- On/NO_SUPPRESSION appears 14
@@ -426,11 +558,19 @@ FMRI_META_REF = {  # RepetitionTime now lives in COMMON_META_REF (emitted for ev
     },
     # Dummy/steady-state scans discarded by the scanner. PVM_DummyScans does not
     # exist on PV5.1 (the EPI method declares NDummyScans locally), and it counts
-    # TR PERIODS rather than volumes -- PVM_DummyScansDur = PVM_DummyScans *
-    # PVM_RepetitionTime, so a single-slice scan can report 226. The two coincide
-    # only where one TR is one volume, i.e. EPI, which is exactly where this key is
-    # merged (bold/cbv/epi), so the value is meaningful here and nowhere else.
-    'NumberOfVolumesDiscardedByScanner': ['PVM_DummyScans', 'NDummyScans'],
+    # TR PERIODS rather than volumes (PVM_DummyScansDur = PVM_DummyScans *
+    # PVM_RepetitionTime). One stored volume spans SHOTS * PVM_NAverages TR
+    # periods; divide by that product when exact and omit non-integral values
+    # (BIDS requires integer).
+    'NumberOfVolumesDiscardedByScanner': {
+        'D': ['PVM_DummyScans', 'NDummyScans'],
+        'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
+        'NA': ['PVM_NAverages', 'NA', 1],
+        'Equation': (
+            '(lambda d, v: d // v if (v > 0 and d >= 0 and d % v == 0) else None)'
+            '(int(D), max(int(SHOTS), 1) * max(int(NA), 1))'
+        ),
+    },
 }
 
 
