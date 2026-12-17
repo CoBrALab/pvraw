@@ -117,20 +117,30 @@ def test_sidecar_states_what_the_sequence_does_not_have():
 def test_total_acquired_pairs_counts_usable_pairs():
     """CASL in Dynamic mode sets label and control counts independently -- the
     corpus has one label against three controls -- so this is min(), not half the
-    volume count."""
+    volume count. BIDS 1.11.2 marks TotalAcquiredPairs as REQUIRED (omitting it
+    is a SIDECAR_KEY_REQUIRED error, whereas unequal counts with min() is only a
+    warning)."""
     fields = asl.sidecar_fields('Bruker:CASL_EPI', _p(), _p(),
                                 ['label', 'control', 'control', 'control'])
     assert fields['TotalAcquiredPairs'] == 1
 
+    unpaired = asl.sidecar_fields('Bruker:CASL_EPI', _p(), _p(), ['control', 'control'])
+    assert 'TotalAcquiredPairs' not in unpaired
 
-def test_repetition_time_preparation_survives_an_array_valued_tr():
-    """`a or b` raises on an array, and VisuAcqRepetitionTime is one on a
-    variable-TR scan. That aborted every ASL conversion after the image was already
-    written, leaving an orphan NIfTI with no sidecar."""
+
+def test_repetition_time_preparation_handles_array_valued_tr():
+    """Variable-TR VisuAcqRepetitionTime matching aslcontext length emits a
+    per-volume array in seconds (BIDS 1.11.2); an unresolvable length mismatch
+    falls back to scalar PVM_RepetitionTime without crashing."""
     visu = _p(VisuAcqRepetitionTime=np.array([1000.0, 2000.0]))
     method = _p(PVM_RepetitionTime=3000.0)
     fields = asl.sidecar_fields('FAIR_EPI', method, visu, ['control', 'label'])
-    assert fields['RepetitionTimePreparation'] == pytest.approx(3.0)
+    assert fields['RepetitionTimePreparation'] == pytest.approx([1.0, 2.0])
+
+    # Length mismatch (3 TRs for 2 volumes, no FG layout) falls back to scalar.
+    visu_mismatch = _p(VisuAcqRepetitionTime=np.array([1000.0, 2000.0, 3000.0]))
+    fallback = asl.sidecar_fields('FAIR_EPI', method, visu_mismatch, ['control', 'label'])
+    assert fallback['RepetitionTimePreparation'] == pytest.approx(3.0)
 
 
 @pytest.mark.parametrize(('method_params', 'expected'), [

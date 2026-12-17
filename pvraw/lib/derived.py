@@ -14,6 +14,8 @@ What is machine-readable, and consistent across PV5.1 and PV6:
 So the map can be found by name rather than by position, and the rest of the stack
 kept as what it is -- fit diagnostics with no raw BIDS suffix.
 """
+import numpy as np
+
 from .utils import get_value
 
 #: Frame groups ParaVision uses for a computed reconstruction rather than an
@@ -57,24 +59,64 @@ DTI_COMMENT_MAPS = {
 DTI_SUFFIXES = frozenset({'FA', 'ADC', 'S0map', 'trace', 'colFA', 'expADC'})
 
 
-def element_comments(visu_pars):
+def _group_dep_span(visu_pars, group_id, param_name):
+    """Return ``((vals_start, count), claimed)`` for ``param_name`` owned by ``group_id``.
+
+    Reads ``VisuFGOrderDesc`` and ``VisuGroupDepVals`` per FILE_FORMAT.md §7.4 so
+    frame groups sharing ``VisuFGElemId`` or ``VisuFGElemComment`` slice only
+    their own ``[valsStart : valsStart + len]`` range.
+    """
+    desc = get_value(visu_pars, 'VisuFGOrderDesc')
+    dep_vals = get_value(visu_pars, 'VisuGroupDepVals')
+    if desc is None or dep_vals is None or len(desc) == 0 or len(dep_vals) == 0:
+        return None, False
+    rows = desc if isinstance(desc[0], (list, tuple, np.ndarray)) else [desc]
+    dep_rows = dep_vals if isinstance(dep_vals[0], (list, tuple, np.ndarray)) else [dep_vals]
+    claimed = any(len(entry) >= 1 and str(entry[0]) == param_name for entry in dep_rows)
+    for r in rows:
+        if str(r[1]) != group_id:
+            continue
+        if len(r) < 5:
+            return None, claimed
+        n_elem = int(r[0])
+        dep_start, dep_cnt = int(r[3]), int(r[4])
+        for entry in dep_rows[dep_start:min(dep_start + dep_cnt, len(dep_rows))]:
+            if len(entry) >= 2 and str(entry[0]) == param_name:
+                return (int(entry[1]), n_elem), True
+        return None, claimed
+    return None, claimed
+
+
+def element_comments(visu_pars, group_id=None):
     """The per-element labels of a frame group, as a list of strings."""
     comments = get_value(visu_pars, 'VisuFGElemComment')
     if comments is None:
         return []
-    if isinstance(comments, str):
-        return [comments]
-    return [str(c) for c in comments]
+    items = [comments] if isinstance(comments, str) else [str(c) for c in comments]
+    if group_id is not None:
+        span, claimed = _group_dep_span(visu_pars, group_id, 'VisuFGElemComment')
+        if span is not None:
+            start, count = span
+            return items[start:start + count]
+        if claimed:
+            return []
+    return items
 
 
-def element_ids(visu_pars):
+def element_ids(visu_pars, group_id=None):
     """The per-element IDs (``VisuFGElemId``) of a frame group, as a list of strings."""
     ids = get_value(visu_pars, 'VisuFGElemId')
     if ids is None:
         return []
-    if isinstance(ids, str):
-        return [ids]
-    return [str(i) for i in ids]
+    items = [ids] if isinstance(ids, str) else [str(i) for i in ids]
+    if group_id is not None:
+        span, claimed = _group_dep_span(visu_pars, group_id, 'VisuFGElemId')
+        if span is not None:
+            start, count = span
+            return items[start:start + count]
+        if claimed:
+            return []
+    return items
 
 
 def is_derived(frame_groups):
@@ -111,7 +153,7 @@ def dti_maps(visu_pars):
         return []
     found = []
     seen = set()
-    ids = element_ids(visu_pars)
+    ids = element_ids(visu_pars, group_id='FG_DTI')
     if ids:
         for idx, eid in enumerate(ids):
             suffix = DTI_ID_MAPS.get(eid.strip())
@@ -120,7 +162,7 @@ def dti_maps(visu_pars):
                 seen.add(suffix)
         if found:
             return found
-    for idx, comment in enumerate(element_comments(visu_pars)):
+    for idx, comment in enumerate(element_comments(visu_pars, group_id='FG_DTI')):
         suffix = DTI_COMMENT_MAPS.get(comment.strip().lower())
         if suffix and suffix not in seen:
             found.append((idx, suffix))
@@ -154,7 +196,7 @@ def isa_map(visu_pars, method=None):
     """
     if not _map_is_a_single_volume(visu_pars):
         return None
-    for index, comment in enumerate(element_comments(visu_pars)):
+    for index, comment in enumerate(element_comments(visu_pars, group_id='FG_ISA')):
         entry = ISA_MAPS.get(comment.strip().lower())
         if entry:
             suffix, scale = entry
@@ -176,8 +218,6 @@ def _map_is_a_single_volume(visu_pars):
     A slice axis does not count: the converter moves it to k, so it makes voxels
     rather than volumes.
     """
-    from .utils import get_value
-
     desc = get_value(visu_pars, 'VisuFGOrderDesc')
     if desc is None:
         return True
