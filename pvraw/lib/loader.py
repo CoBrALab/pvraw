@@ -412,6 +412,101 @@ class BrukerLoader:
         scanobj = self._study.get_scan(scan_id)
         return scanobj.get_dataset(reco_id).parameters
 
+    def is_mrs(self, scan_id, reco_id=None):
+        """True when ``scan_id`` is an MR spectroscopy scan."""
+        from . import mrs
+
+        method = self.get_method(scan_id)
+        acqp = self.get_acqp(scan_id)
+        visu_pars = None
+        avail = self.avail_reco_id.get(scan_id) or []
+        if avail:
+            rid = reco_id if reco_id in avail else avail[0]
+            try:
+                visu_pars = self._get_visu_pars(scan_id, rid)
+            except Exception:
+                visu_pars = None
+        return mrs.is_mrs_scan(method=method, acqp=acqp, visu_pars=visu_pars)
+
+    def get_mrs_sources(self, scan_id, reco_id=None):
+        """Locate the loadable primary and reference MRS sources for ``scan_id``."""
+        from . import mrs
+
+        scanobj = self._study.get_scan(scan_id)
+        return mrs.find_mrs_sources(scanobj.pvobj.path, reco_id=reco_id)
+
+    def get_mrs_nifti(self, scan_id, reco_id=None, *, suffix=None, is_ref=False,
+                      remove_group_delay=True):
+        """Build a NIfTI-MRS ``Nifti2Image`` and BIDS sidecar dict for ``scan_id``."""
+        from . import mrs
+
+        sources = self.get_mrs_sources(scan_id, reco_id=reco_id)
+        source_path = sources['reference'] if is_ref else sources['primary']
+        if source_path is None:
+            kind = 'reference MRS' if is_ref else 'MRS'
+            raise FileNotFoundError(
+                f'No loadable {kind} dataset found for ScanID:[{scan_id}] RecoID:[{reco_id}].')
+
+        rid = sources['reco_id'] or reco_id
+        visu_pars = None
+        reco = None
+        avail = self.avail_reco_id.get(scan_id) or []
+        if avail:
+            use_rid = rid if rid in avail else avail[0]
+            try:
+                ds_2d = self._study.get_scan(scan_id).get_dataset(use_rid)
+                visu_pars = ds_2d.parameters.get('visu_pars')
+                reco = ds_2d.parameters.get('reco')
+            except Exception:
+                visu_pars = None
+                reco = None
+
+        scan_method = None
+        scan_acqp = None
+        try:
+            scan_method = self.get_method(scan_id)
+        except Exception:
+            scan_method = None
+        try:
+            scan_acqp = self.get_acqp(scan_id)
+        except Exception:
+            scan_acqp = None
+
+        return mrs.build_nifti_mrs(
+            source_path,
+            suffix=suffix,
+            method=scan_method,
+            acqp=scan_acqp,
+            reco=reco,
+            visu_pars=visu_pars,
+            subj_type=self._override_type,
+            subj_position=None,
+            actual_pose=self._override_position,
+            is_ref=is_ref,
+            remove_group_delay=remove_group_delay,
+        )
+
+    def save_mrs(self, scan_id, filename, dir='./', reco_id=None, *, suffix=None,
+                 is_ref=False, remove_group_delay=True, extra_sidecar=None):
+        """Write a NIfTI-MRS ``.nii.gz`` and synchronized BIDS ``.json`` sidecar."""
+        import json
+
+        img, sidecar = self.get_mrs_nifti(
+            scan_id, reco_id=reco_id, suffix=suffix, is_ref=is_ref,
+            remove_group_delay=remove_group_delay,
+        )
+        if extra_sidecar:
+            sidecar.update(extra_sidecar)
+        sidecar = {k: v for k, v in sidecar.items() if v is not None}
+        sidecar = _demote_schema_invalid(sidecar, filename)
+
+        nii_path = os.path.join(dir, f'{filename}.nii.gz')
+        json_path = os.path.join(dir, f'{filename}.json')
+        img.to_filename(nii_path)
+        with open(json_path, 'w') as f:
+            json.dump(sidecar, f, indent=4)
+        return nii_path, json_path
+
     def get_frame_groups(self, scan_id, reco_id):
         """``(name, size)`` for each Frame Group of a reconstruction."""
         from pvraw.api.helper import frame_groups

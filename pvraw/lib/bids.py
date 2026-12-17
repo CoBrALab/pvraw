@@ -47,10 +47,12 @@ COLUMN_TO_ENTITY = {
     'mt': 'mtransfer',
     'part': 'part',
     'echo': 'echo',
+    'nuc': 'nucleus',
+    'voi': 'volume',
 }
 
 #: Datatypes pvraw emits into the validated BIDS tree.
-DATATYPES = ('anat', 'func', 'dwi', 'fmap', 'perf')
+DATATYPES = ('anat', 'func', 'dwi', 'fmap', 'perf', 'mrs')
 
 _LABEL_RE = re.compile(r'^[0-9a-zA-Z]+$')
 
@@ -327,6 +329,10 @@ def predict_conversion(method, visu_pars, frame_groups, acqp=None):
         return None
     if is_non_mri_modality(visu_pars):
         return None
+    from . import mrs
+
+    if mrs.is_mrs_scan(method=method, acqp=acqp, visu_pars=visu_pars):
+        return {'datatype': 'mrs', 'suffix': mrs.classify_mrs(method, acqp, visu_pars)}
     method_name = str(method_name)
     if derived.is_derived(frame_groups):
         found = derived.isa_map(visu_pars, method=method)

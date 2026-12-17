@@ -436,6 +436,15 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
     else:
         crop = None
     modality = str(row.modality)
+    if str(row.DataType).lower() == 'mrs' or modality in ('svs', 'mrsi', 'unloc', 'mrsref'):
+        current = _stem_for(fname, modality, entities=entities)
+        reco_id = int(row.RecoID) if pd.notnull(row.RecoID) else None
+        nii_path, _ = dset.save_mrs(
+            int(row.ScanID), current, dir=row.Dir, reco_id=reco_id,
+            suffix=modality, is_ref=(modality == 'mrsref'),
+        )
+        written.append(nii_path)
+        return written
 
     # Legacy 1.2.0 datasheets used Start/End (e.g. 0,1 and 1,2) to split dual-frame
     # fieldmap/magnitude rows. Fieldmap/magnitude selection is now automatic by

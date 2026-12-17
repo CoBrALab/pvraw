@@ -334,6 +334,30 @@ fallback in `pvraw`) as soon as the `brukerapi` release containing
 isi-nmr/brukerapi-python#237 is published on PyPI and `pyproject.toml` raises
 the `brukerapi` floor to that version.
 
+## Addendum, 2026-12-17: MRS ownership boundary between `brukerapi` and `pvraw`
+
+With BIDS-MRS and NIfTI-MRS v0.9 export (`pvraw/lib/mrs.py`), the boundary
+between `brukerapi` and `pvraw` follows the same principle as for imaging:
+
+- **`brukerapi` owns Bruker file reading and binary layout:** reading JCAMP-DX
+  parameter files and assembling raw/processed Bruker spectroscopy binaries
+  (`fid`, `ser`, `fid.refscan`, `pdata/<n>/fid_proc.64`,
+  `pdata/<n>/fid_refscan.64`, `pv2tsdata/<n>/ser|fid`, `rawdata.job0`) into
+  typed arrays with accurate acquisition/channel/spatial axes. Missing file
+  types or raw stream ordering bugs belong upstream (for example,
+  [isi-nmr/brukerapi-python#236](https://github.com/isi-nmr/brukerapi-python/pull/236)
+  for `fid.refscan` and
+  [isi-nmr/brukerapi-python#238](https://github.com/isi-nmr/brukerapi-python/pull/238)
+  for channel-combined CSI `fid`).
+- **`pvraw` owns format selection, NIfTI-MRS conventions, geometry framing, and
+  BIDS metadata:** prioritizing loadable sources (`find_mrs_sources`),
+  classifying suffixes (`svs`/`mrsi`/`unloc`/`mrsref`), applying the NIfTI-MRS
+  Levitt frequency-axis convention (complex conjugation), removing the Bruker
+  digital-filter group delay on time-domain FIDs so `t = 0` matches NIfTI-MRS
+  expectations, deriving/framing voxel and MRSI affines with ADR 0001 subject
+  orientation, and emitting NIfTI-2 headers, code-44 JSON extensions, and BIDS
+  sidecars.
+
 ## Do not re-litigate
 
 Do not reintroduce a JCAMP-DX parser, a directory/archive walker, or a
