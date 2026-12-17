@@ -151,36 +151,49 @@ COMMON_META_REF = {
         'VisuAcqImagePhaseEncDir',
     ],
     # EPI effective echo spacing (seconds), accounting for in-plane parallel
-    # acceleration, multi-shot segmentation (NSegments / PVM_EpiNShots), and
+    # acceleration, multi-shot segmentation (NSegments / PVM_EpiNShots),
     # double-sampling (PVM_EpiCombine == 'Yes', where phase blips step every 2nd
-    # echo). Matches 1 / PVM_EpiEffBandwidth across 191/191 corpus EPI scans
+    # echo), and phase-axis reconstruction interpolation (PVM_Matrix[1] /
+    # VisuCoreSize[PE], per BIDS EffectiveEchoSpacing definition). Matches
+    # 1 / PVM_EpiEffBandwidth on un-interpolated corpus EPI scans
     # (FILE_FORMAT.md 4.2, 6.2). Absent for non-EPI sequences.
     'EffectiveEchoSpacing': {
         'ES': 'PVM_EpiEchoSpacing',
         'ACC': ['PVM_EncPpiAccel1', {'key': 'PVM_EncPpi', 'idx': 1}, 1],
         'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
         'COMB': ['PVM_EpiCombine', 0],
+        'NMAT': [{'key': 'PVM_Matrix', 'idx': 1}, 0],
+        'NPE': [
+            {'key': 'VisuCoreSize', 'idx': {'key': 'VisuAcqGradEncoding', 'where': 'phase_enc'}},
+            0,
+        ],
         'Equation': (
-            '((2.0 if str(COMB) == "Yes" else 1.0) * (float(ES) / 1000.0)) '
-            '/ (max(float(ACC), 1.0) * max(float(SHOTS), 1.0))'
+            '(((2.0 if str(COMB) == "Yes" else 1.0) * (float(ES) / 1000.0)) '
+            '/ (max(float(ACC), 1.0) * max(float(SHOTS), 1.0))) '
+            '* ((float(NMAT) / float(NPE)) if (float(NMAT) > 0 and float(NPE) > 0) else 1.0)'
         ),
     },
     # FSL/BIDS TotalReadoutTime = EffectiveEchoSpacing * (ReconMatrixPE - 1).
     # VisuCoreSize is in post-transposition image-axis order (matching
     # VisuAcqGradEncoding), whereas PVM_Matrix is always in pre-transposition
     # logical [read, phase1, (phase2)] order (FILE_FORMAT.md 4.2, 6.9, 7.9).
+    # Scaling by PVM_Matrix[1] / VisuCoreSize[PE] keeps TotalReadoutTime consistent
+    # with EffectiveEchoSpacing when reconstruction interpolates the phase axis.
     'TotalReadoutTime': {
         'ES': 'PVM_EpiEchoSpacing',
         'ACC': ['PVM_EncPpiAccel1', {'key': 'PVM_EncPpi', 'idx': 1}, 1],
         'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
         'COMB': ['PVM_EpiCombine', 0],
+        'NMAT': [{'key': 'PVM_Matrix', 'idx': 1}, 0],
         'NPE': [
             {'key': 'VisuCoreSize', 'idx': {'key': 'VisuAcqGradEncoding', 'where': 'phase_enc'}},
             {'key': 'PVM_Matrix', 'idx': 1},
         ],
         'Equation': (
-            '(((2.0 if str(COMB) == "Yes" else 1.0) * (float(ES) / 1000.0)) '
-            '/ (max(float(ACC), 1.0) * max(float(SHOTS), 1.0))) * (int(NPE) - 1)'
+            '((((2.0 if str(COMB) == "Yes" else 1.0) * (float(ES) / 1000.0)) '
+            '/ (max(float(ACC), 1.0) * max(float(SHOTS), 1.0))) '
+            '* ((float(NMAT) / float(NPE)) if (float(NMAT) > 0 and float(NPE) > 0) else 1.0)) '
+            '* (int(NPE) - 1)'
         ),
     },
     # TIMING_PARAMETERS
@@ -270,24 +283,58 @@ COMMON_META_REF = {
     # One acquisition time per reconstructed slice (seconds). Prefer
     # PVM_ObjOrderList (always length NSLICES, even on multi-echo/multi-object
     # scans where NI > NSLICES makes ACQ_obj_order longer; FILE_FORMAT.md 4.2,
-    # 5.4), falling back to ACQ_obj_order. For 2D disk_reverse_slice_order,
-    # brukerapi flips FG_SLICE in memory so voxel k=0 holds slice NS-1, so
-    # reverse the timing array to match reconstructed slice order.
+    # 5.4), falling back to ACQ_obj_order. Guard against sequential-slice
+    # methods (e.g. FISP, B1Map, UTE, T1_EPI, AngioMode FLASH) where slices do
+    # not interleave inside one TR: omit when TR / NS <= max(TE) (physically
+    # impossible to fit all slices in one TR) or when scan time carries an
+    # extra factor of NS relative to TR * lines * averages * repetitions. For
+    # 2D disk_reverse_slice_order, brukerapi flips FG_SLICE in memory so voxel
+    # k=0 holds slice NS-1; reverse the timing array to match reconstructed order.
     'SliceTiming': {
         'TR': ['VisuAcqRepetitionTime', 'ACQ_repetition_time'],
         'Order': ['PVM_ObjOrderList', 'ACQ_obj_order'],
         'NS': 'NSLICES',
+        'TE': ['VisuAcqEchoTime', 'ACQ_echo_time', 0.0],
+        'ST': ['VisuAcqScanTime', 'PVM_ScanTime', 0.0],
+        'EPI': ['PVM_EpiEchoSpacing', 0.0],
+        'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
+        'NPRO': ['NPro', 'PVM_SpiralNbOfInterleaves', 0],
+        'NPE': [
+            {'key': 'PVM_EncMatrix', 'idx': 1},
+            {'key': 'PVM_Matrix', 'idx': 1},
+            {'key': 'ACQ_size', 'idx': 1},
+            0,
+        ],
+        'RF': ['PVM_RareFactor', 1],
+        'NA': ['PVM_NAverages', 'NA', 1],
+        'NRM': ['PVM_NRepetitions', 1],
+        'NRA': ['NR', 1],
+        'NDIFF': ['PVM_DwNDiffExp', 1],
         'MB': ['PVM_MbEncAccelFactor', 1],
         'PD': ['PackDel', 0.0],
         'DSO': ['VisuCoreDiskSliceOrder', 0],
         'DIM': ['VisuCoreDim', 2],
         'Equation': (
-            '(lambda t, rev: t[::-1].tolist() if rev else t.tolist())('
-            'np.argsort(np.asarray(Order)) * '
-            '(float(np.asarray(TR, dtype=float).flat[0])/1000.0/NS), '
+            '(lambda tr, ns, te_max, st, lines, na, reps, order, rev: '
+            'None if ((te_max > 0.0 and tr / ns <= te_max) '
+            'or (st > 0.0 and lines > 0.0 and st >= 0.8 * ns * tr * lines * na * reps)) '
+            'else ((lambda t: t[::-1].tolist() if rev else t.tolist())('
+            'np.argsort(np.asarray(order)) * (tr / 1000.0 / ns))))('
+            'float(np.asarray(TR, dtype=float).flat[0]), '
+            'int(NS), '
+            'float(np.max(np.atleast_1d(np.asarray(TE, dtype=float)))) if np.size(TE) > 0 else 0.0, '
+            'float(np.asarray(ST, dtype=float).flat[0]) if np.size(ST) > 0 else 0.0, '
+            '(max(float(SHOTS), 1.0) if float(np.asarray(EPI, dtype=float).flat[0]) > 0.0 '
+            'else (float(NPRO) if float(NPRO) > 0.0 '
+            'else (float(NPE) / max(float(RF), 1.0) if float(NPE) > 0.0 else 0.0))), '
+            'max(float(NA), 1.0), '
+            'max(max(float(NRM), 1.0) * max(float(NDIFF), 1.0), max(float(NRA), 1.0)), '
+            'Order, '
             'int(DIM) == 2 and "reverse" in str(DSO).lower()) '
-            'if (NS is not None and NS > 1 and np.size(Order) == NS '
+            'if (NS is not None and int(NS) > 1 and int(DIM) == 2 '
+            'and np.size(Order) == int(NS) '
             'and np.unique(np.asarray(TR, dtype=float)).size == 1 '
+            'and float(np.asarray(TR, dtype=float).flat[0]) > 0.0 '
             'and float(MB) <= 1 and float(PD) <= 0.001) else None'
         ),
     },
@@ -444,10 +491,9 @@ COMMON_META_REF = {
     # and D[12] = ReadSpoiler.dur - RewGradDur, so the two pulse-program delays sum
     # to `dur`, with the ramp-off (d3) excluded -- exactly BIDS's "ramp-up plus
     # plateau". The struct is (automatic, spoil, dur[ms], ampl[% of maximum]).
-    # The struct is (automatic, spoil, dur[ms], ampl[% of maximum]). Field 0 is
-    # 'Yes' for auto-calculated spoilers and 'No' for manual ones; a disabled
-    # spoiler carries ampl == 0 (or dur <= 0), so gate both duration and moment
-    # on dur > 0 and ampl != 0.
+    # Field 0 is 'Yes' for auto-calculated spoilers and 'No' for manual ones; a
+    # disabled spoiler carries ampl == 0 (or dur <= 0), so gate both duration
+    # and moment on dur > 0 and ampl != 0.
     'SpoilingGradientDuration': [
         {'S': 'ReadSpoiler',
          'Equation': '(lambda r: float(r[2]) / 1000.0 if (float(r[2]) > 0 and float(r[3]) != 0) else None)'
@@ -513,14 +559,16 @@ FMRI_META_REF = {  # RepetitionTime now lives in COMMON_META_REF (emitted for ev
     # Dummy/steady-state scans discarded by the scanner. PVM_DummyScans does not
     # exist on PV5.1 (the EPI method declares NDummyScans locally), and it counts
     # TR PERIODS rather than volumes (PVM_DummyScansDur = PVM_DummyScans *
-    # PVM_RepetitionTime). For segmented EPI (NSegments > 1), divide by shots
-    # when exact and omit non-integral values (BIDS requires integer).
+    # PVM_RepetitionTime). One stored volume spans SHOTS * PVM_NAverages TR
+    # periods; divide by that product when exact and omit non-integral values
+    # (BIDS requires integer).
     'NumberOfVolumesDiscardedByScanner': {
         'D': ['PVM_DummyScans', 'NDummyScans'],
         'SHOTS': ['NSegments', 'PVM_EpiNShots', 1],
+        'NA': ['PVM_NAverages', 'NA', 1],
         'Equation': (
-            '(lambda d, s: d // s if (s > 0 and d >= 0 and d % s == 0) else None)'
-            '(int(D), max(int(SHOTS), 1))'
+            '(lambda d, v: d // v if (v > 0 and d >= 0 and d % v == 0) else None)'
+            '(int(D), max(int(SHOTS), 1) * max(int(NA), 1))'
         ),
     },
 }

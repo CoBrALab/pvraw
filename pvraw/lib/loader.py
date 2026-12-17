@@ -440,6 +440,10 @@ class BrukerLoader:
         `brukerapi` dataset. Otherwise (e.g. a PV360 MRS scan with only
         ``pdata/<n>/fid_proc.64`` + ``visu_pars`` + ``reco``), read the JCAMP-DX
         files directly from ``pdata/<n>`` via ``brukerapi.jcampdx.JCAMPDX``.
+
+        When ``reco_id`` is explicitly provided and that reconstruction does not
+        exist, returns ``(None, None)`` rather than silently returning another
+        reconstruction's parameters.
         """
         avail = self.avail_reco_id.get(scan_id) or []
         if avail and (reco_id is None or reco_id in avail):
@@ -458,20 +462,14 @@ class BrukerLoader:
             base_path = pathlib.Path(base_path)
         pdata_root = base_path / 'pdata'
         candidates = []
-        seen_rids = set()
         if reco_id is not None:
-            rid_str = str(int(reco_id))
-            candidates.append(pdata_root / rid_str)
-            seen_rids.add(rid_str)
-        if pdata_root.exists() and pdata_root.is_dir():
+            candidates.append(pdata_root / str(int(reco_id)))
+        elif pdata_root.exists() and pdata_root.is_dir():
             numbered = sorted(
                 (int(p.name), p) for p in pdata_root.iterdir()
                 if p.is_dir() and p.name.isdigit()
             )
-            for _, pdir in numbered:
-                if pdir.name not in seen_rids:
-                    candidates.append(pdir)
-                    seen_rids.add(pdir.name)
+            candidates = [pdir for _, pdir in numbered]
 
         for pdir in candidates:
             if not (pdir.exists() and pdir.is_dir()):
@@ -493,7 +491,7 @@ class BrukerLoader:
             if visu_pars is not None or reco is not None:
                 return visu_pars, reco
 
-        if avail:
+        if reco_id is None and avail:
             try:
                 ds_2d = self._study.get_scan(scan_id).get_dataset(avail[0])
                 return ds_2d.parameters.get('visu_pars'), ds_2d.parameters.get('reco')
@@ -587,22 +585,26 @@ class BrukerLoader:
         """Number of echoes when the reconstruction is genuinely multi-echo, else False.
 
         A field map stores its two echoes as one derived image and is handled
-        separately, so it is not multi-echo here. Recognises both the Bruker
-        method name (``Bruker:FieldMap`` / ``FieldMap``) and B0-map protocol
-        names (``FieldMap``, ``B0Map*``, ``ADJ_B0MAP``).
+        separately, so it is not multi-echo here. Checks the Bruker method name
+        (``Method`` / ``ACQ_method``) when present, falling back to the protocol
+        name only when the method name is absent so free-text protocol names
+        cannot disable echo splitting on real multi-echo scans.
         """
         visu_pars = self._get_visu_pars(scan_id, reco_id)
         acqp = self.get_acqp(scan_id)
         method = self.get_method(scan_id)
-        protocol = str(get_value(visu_pars, 'VisuAcquisitionProtocol')
-                       or get_value(acqp, 'ACQ_protocol_name')
-                       or '')
         method_name = str(get_value(method, 'Method')
                           or get_value(acqp, 'ACQ_method')
-                          or '')
-        if (re.search(r'fieldmap|b0map', method_name, re.IGNORECASE)
-                or re.search(r'fieldmap|b0map', protocol, re.IGNORECASE)):
-            return False
+                          or '').strip()
+        if method_name:
+            if re.search(r'fieldmap|b0map', method_name, re.IGNORECASE):
+                return False
+        else:
+            protocol = str(get_value(visu_pars, 'VisuAcquisitionProtocol')
+                           or get_value(acqp, 'ACQ_protocol_name')
+                           or '')
+            if re.search(r'fieldmap|b0map', protocol, re.IGNORECASE):
+                return False
         for name, size in self.get_frame_groups(scan_id, reco_id):
             if name == 'echo':
                 # a single echo in an FG_ECHO group is not multi-echo data
@@ -737,7 +739,15 @@ class BrukerLoader:
     @staticmethod
     def _magnet_to_dicom_lps(position):
         """3x3 rotation mapping magnet ``(x, y, z)`` into DICOM LPS patient frame."""
-        return _MAGNET_TO_DICOM_LPS.get(str(position), _MAGNET_TO_DICOM_LPS['Head_Supine'])
+        key = str(position) if position is not None else ''
+        if key in _MAGNET_TO_DICOM_LPS:
+            return _MAGNET_TO_DICOM_LPS[key]
+        warnings.warn(
+            f'Unknown or absent subject position {position!r} for PVM_DwDirectScale=Yes; '
+            "falling back to 'Head_Supine' magnet-to-LPS rotation (b-vectors may be wrong).",
+            UserWarning,
+        )
+        return _MAGNET_TO_DICOM_LPS['Head_Supine']
 
     def get_bdata(self, scan_id, reco_id=None, *, voxel_frame=False, pack_idx=0):
         """Return ``(bvals, bvecs)`` for a diffusion scan.
@@ -811,7 +821,6 @@ class BrukerLoader:
         declared_pos = (
             get_value(visu_pars, 'VisuSubjectPosition')
             or get_value(acqp, 'ACQ_patient_pos')
-            or 'Head_Supine'
         )
         ref_vox = None
         if gvecs_raw is not None:
