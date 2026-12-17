@@ -53,19 +53,21 @@ class StudyToNifti(Study, BaseMethods):
                                   subj_position=subj_position)
     
     def get_dataobj(self, scan_id: int, reco_id: int | None = None, 
-                    scale_mode: Literal['header', 'apply'] | None = None):
+                    scale_mode: Literal['header', 'apply', 'none'] | None = None):
         scale_mode = scale_mode or self.scale_mode
-        scale_correction = not (not scale_mode or scale_mode == 'header')
+        scale_correction = scale_mode == 'apply'
         scanobj = self.get_scan(scan_id, reco_id)
         return super().get_dataobj(scanobj=scanobj, 
                                    reco_id=reco_id, 
                                    scale_correction=scale_correction)
     
     def get_data_dict(self, scan_id: int, 
-                      reco_id: int | None = None):
+                      reco_id: int | None = None,
+                      scale_correction: bool = False):
         scanobj = self.get_scan(scan_id, reco_id)
         return super().get_data_dict(scanobj=scanobj,
-                                     reco_id=reco_id)
+                                     reco_id=reco_id,
+                                     scale_correction=scale_correction)
 
     def get_affine_dict(self, 
                         scan_id: int, 

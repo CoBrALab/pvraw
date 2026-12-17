@@ -1044,7 +1044,8 @@ class BrukerLoader:
                                            if scan_time else None)
         entry['frame_groups'] = [[name, int(size)] for name, size in groups]
         entry['derived'] = derived.is_derived(groups)
-        entry['bids'] = bids.predict_conversion(self.get_method(scan_id), visu_pars, groups)
+        entry['bids'] = bids.predict_conversion(
+            self.get_method(scan_id), visu_pars, groups, acqp=self.get_acqp(scan_id))
 
     def info(self, io_handler=None):
         """Print the study summary -- the text rendering of ``info_dict``.

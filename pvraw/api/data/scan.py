@@ -67,24 +67,26 @@ class Scan(BaseAnalyzer):
         # keeps only the folders that actually hold a 2dseq.
         return self.pvobj.get_processing_list()
 
-    def get_dataset(self, reco_id: int | None = None, *, with_data: bool = False):
+    def get_dataset(self, reco_id: int | None = None, *, with_data: bool = False,
+                    scale: bool = False):
         """The `brukerapi` Dataset for one reconstruction.
 
         Without `with_data` the 2dseq binary is not read: shape, dtype, scaling
         factors and named axes are all derived properties, so the affine, the
         NIfTI header and the BIDS metadata never touch the image data.
 
-        Scaling is left off. The intensity slope and offset stay available as
-        ``dataset.slope``/``dataset.offset`` and are applied where the NIfTI is
-        assembled, which can put a scalar pair in ``scl_slope``/``scl_inter``
-        instead of widening every image to float.
+        When `with_data` is True, `scale=True` asks `brukerapi` to apply
+        per-frame slope/offset before reshaping into Frame Groups or applying
+        ``disk_reverse_slice_order`` (ADR 0002). With `scale=False`, raw
+        on-disk values are returned so scalar factors can stay in NIfTI
+        ``scl_slope``/``scl_inter`` without widening every image to float.
         """
         reco_id = reco_id or self.reco_id
         if not with_data and reco_id in self._properties:
             return self._properties[reco_id]
         proc = self._get_reco(reco_id)
         dataset = Dataset(proc.path / '2dseq',
-                          scale=False,
+                          scale=scale if with_data else False,
                           combine_complex=False,
                           parameter_files=['method', 'acqp'],
                           load=LOAD_STAGES['all'] if with_data else LOAD_STAGES['properties'])

@@ -18,12 +18,26 @@ Released versions are on [PyPI](https://pypi.org/project/pvraw/) and on the
   patient-frame diffusion B-matrix (`VisuAcqDiffusionBMatrix`/`PVM_DwBMatPat`) with FSL
   radiological handedness and per-package geometry. Re-convert DWI scans rather than mixing
   old and new `.bvec` files (#145).
+- Field maps are now split automatically into `fieldmap`/`magnitude`/`magnitude1`/`magnitude2`
+  by modality without `Start`/`End` volume ranges in `bids_helper` datasheets. Legacy
+  datasheets with `Start`/`End` on `fmap` rows continue to convert (the crop is ignored with
+  a warning) (#146).
+
+### Added
+
+- Support for BIDS 1.11.2 DTI derived maps (`FA`, `ADC`, `S0map`, `trace`), `T2starmap`
+  from MGE ISA reconstructions, `FG_COMPLEX` real/imag splitting (`part-real`/`part-imag`),
+  paired FAIR/CASL ASL export, PET/CT non-MRI guard, and BIDS URI `IntendedFor` links (#146).
 
 ### Fixed
 
 - **Critical (scaling):** Fixed a cross-reconstruction cache bug in `BaseMethods.update_nifti1header`
   where secondary reconstructions (`reco_id > 1`) inherited `scl_slope`/`scl_inter` from
   reconstruction 1. Secondary reconstructions converted with 1.2.0 should be re-converted (#145).
+- **Critical (scaling):** Delegated baked per-frame intensity scaling (`scale_mode='apply'`
+  and non-uniform per-frame slopes) to `brukerapi` (`scale=True`) before Frame Group
+  reshaping and slice-axis normalization, fixing wrong voxel values on 2D multi-slice
+  parametric and DTI derived maps (#146).
 
 ## 1.2.0 — 2026-11-02
 

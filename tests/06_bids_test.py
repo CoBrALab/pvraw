@@ -903,10 +903,15 @@ def test_derived_reconstructions_classified_by_what_they_contain(h2_study, tmp_p
         if not derived.is_derived(d.get_frame_groups(scan_id, reco_id)):
             continue
         n_derived += 1
-        found = derived.isa_map(d.get_visu_pars(scan_id, reco_id))
+        vp = d.get_visu_pars(scan_id, reco_id)
+        found = derived.isa_map(vp, method=d.get_method(scan_id))
+        dti = derived.dti_maps(vp)
         if found:
             assert row.DataType == 'anat' and row.modality == found[1], \
                 f'ISA map {scan_id}/{reco_id} should be anat/{found[1]}'
+        elif dti:
+            assert row.DataType == 'dwi' and row.modality in derived.DTI_SUFFIXES, \
+                f'DTI map {scan_id}/{reco_id} should be dwi/<DTI suffix>, got {row.DataType}/{row.modality}'
         else:
             assert row.DataType == 'etc', \
                 f'derived reco {scan_id}/{reco_id} classified as {row.DataType}'
@@ -952,10 +957,15 @@ def test_unvalidated_scans_are_kept_outside_the_validated_tree(h2_study, tmp_pat
 
 
 def test_multislicepack_uses_chunk_entity(h2_study, tmp_path):
-    """A multi-slicepack reconstruction (e.g. the 0.2H2 fieldmap) must split with
-    the BIDS chunk- entity plus a sidecar per chunk, not an invalid '-NN' filename
-    suffix that leaves the shared sidecar orphaned."""
+    """A genuinely multi-slicepack reconstruction must split with the BIDS
+    ``chunk-`` entity plus a sidecar per chunk, not an invalid ``-NN`` filename
+    suffix, while the dual-frame PV5.1 FieldMap (0.2H2/25) emits unchunked
+    ``_fieldmap`` and ``_magnitude`` volumes with sidecars."""
     import re
+
+    import pandas as pd
+
+    from pvraw import BrukerLoader
 
     sample = tmp_path / 'sample'
     sample.mkdir()
@@ -963,6 +973,30 @@ def test_multislicepack_uses_chunk_entity(h2_study, tmp_path):
     sheet = tmp_path / 'map'
     out = tmp_path / 'out'
     subprocess.check_call(['pvraw', 'bids_helper', str(sample), str(sheet), '-j'])
+
+    # Find a genuinely multi-slicepack scan in 0.2H2 (e.g. TriPilot scan 1, which
+    # bids_helper omits as a localizer) and add a row so bids_convert exercises
+    # multi-slicepack chunk- splitting alongside the rest of the study.
+    d = BrukerLoader(str(h2_study))
+    ms_scan = next(
+        s for s, recos in d.avail_reco_id.items()
+        if recos and d.study.get_scan(s).get_scaninfo(recos[0]).slicepack['num_slice_packs'] > 1
+    )
+    df = pd.read_csv(str(sheet) + '.csv')
+    ms_row = {col: None for col in df.columns}
+    ms_row.update({
+        'RawData': df['RawData'].iloc[0],
+        'SubjID': df['SubjID'].iloc[0],
+        'SessID': df['SessID'].iloc[0],
+        'ScanID': ms_scan,
+        'RecoID': 1,
+        'DataType': 'anat',
+        'acq': 'multipack',
+        'modality': 'FLASH',
+    })
+    df = pd.concat([df, pd.DataFrame([ms_row])], ignore_index=True)
+    df.to_csv(str(sheet) + '.csv', index=False)
+
     subprocess.check_call(['pvraw', 'bids_convert', str(sample),
                            str(sheet) + '.csv', '-j', str(sheet) + '.json',
                            '--output', str(out)])
@@ -973,11 +1007,14 @@ def test_multislicepack_uses_chunk_entity(h2_study, tmp_path):
     bad = [p.name for p in niis if re.search(r'(?<!chunk)-\d{2}\.nii\.gz$', p.name)]
     assert not bad, f'invalid -NN split filenames: {bad}'
     chunked = [p for p in niis if '_chunk-' in p.name]
-    assert chunked, 'expected chunk- split outputs (0.2H2 fieldmap)'
+    assert chunked, 'expected chunk- split outputs for multi-slicepack scan'
     for p in chunked:
-        if '_magnitude' not in p.name:   # magnitude needs no sidecar
-            assert p.with_name(p.name.replace('.nii.gz', '.json')).exists(), \
-                f'orphaned/missing sidecar for {p.name}'
+        assert p.with_name(p.name.replace('.nii.gz', '.json')).exists(), \
+            f'orphaned/missing sidecar for {p.name}'
+    # 0.2H2/25 dual-frame FieldMap must NOT split into chunk-; it emits fieldmap + magnitude.
+    fmaps = {p.name for p in niis if 'fmap' in p.parts}
+    assert any(n.endswith('_fieldmap.nii.gz') and '_chunk-' not in n for n in fmaps)
+    assert any(n.endswith('_magnitude.nii.gz') and '_chunk-' not in n for n in fmaps)
 
 
 def test_single_echo_msme_is_t2w_not_mese(h2_study, tmp_path):

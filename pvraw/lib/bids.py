@@ -78,6 +78,8 @@ def default_suffix(datatype, method):
     if datatype == 'perf':
         return 'asl'
     if datatype == 'anat':
+        if re.search('mge', method, re.IGNORECASE):
+            return 'MEGRE'
         if re.search('flash', method, re.IGNORECASE):
             return 'FLASH'
         if re.search('rare', method, re.IGNORECASE):
@@ -85,6 +87,66 @@ def default_suffix(datatype, method):
         if re.search('msme', method, re.IGNORECASE):
             return 'MESE'
     return None
+
+
+def entity_allowed(datatype, suffix, entity_long_name):
+    """True when BIDS allows ``entity_long_name`` on ``(datatype, suffix)``."""
+    group = _SCHEMA.rules.files.raw.get(datatype, {})
+    return any(
+        suffix in rule.get('suffixes', []) and entity_long_name in rule.get('entities', {})
+        for rule in group.values()
+    )
+
+
+def complex_parts(visu_pars, frame_groups):
+    """Return ordered BIDS ``part-`` labels for a complex or non-magnitude reco.
+
+    * For ``FG_COMPLEX`` (real+imag packed in one reco), returns e.g.
+      ``['real', 'imag']`` in the axis order declared by ``VisuCoreFrameType`` /
+      ``VisuFGElemId``.
+    * For a single non-magnitude reconstruction (``PHASE_IMAGE``, ``REAL_IMAGE``,
+      ``IMAGINARY_IMAGE``), returns ``['phase']`` / ``['real']`` / ``['imag']``.
+    * For standard ``MAGNITUDE_IMAGE`` (or absent), returns ``[]``.
+    """
+    ft_map = {
+        'MAGNITUDE_IMAGE': 'mag',
+        'PHASE_IMAGE': 'phase',
+        'REAL_IMAGE': 'real',
+        'IMAGINARY_IMAGE': 'imag',
+    }
+    id_map = {
+        'COMPLEX_REAL': 'real',
+        'COMPLEX_IMAG': 'imag',
+        'COMPLEX_MAG': 'mag',
+        'COMPLEX_PHASE': 'phase',
+    }
+    has_complex = any(name == 'complex' and size > 1 for name, size in (frame_groups or ()))
+    raw_ft = get_value(visu_pars, 'VisuCoreFrameType')
+    if has_complex:
+        if raw_ft is not None and not isinstance(raw_ft, str):
+            mapped = [ft_map.get(str(x).strip().upper()) for x in raw_ft]
+            if len(mapped) >= 2 and all(mapped):
+                return mapped
+        raw_ids = get_value(visu_pars, 'VisuFGElemId')
+        if raw_ids is not None and not isinstance(raw_ids, str):
+            mapped = [id_map.get(str(x).strip().upper()) for x in raw_ids]
+            if len(mapped) >= 2 and all(mapped):
+                return mapped
+        return ['real', 'imag']
+    if isinstance(raw_ft, str):
+        label = ft_map.get(raw_ft.strip().upper())
+        if label and label != 'mag':
+            return [label]
+    return []
+
+
+def is_non_mri_modality(visu_pars):
+    """True when ``VisuInstanceModality`` declares a non-MRI modality (e.g. PT, CT)."""
+    mod = get_value(visu_pars, 'VisuInstanceModality')
+    if mod is None:
+        return False
+    token = str(mod).strip().upper()
+    return bool(token) and token != 'MR'
 
 
 def validate_suffix(datatype, suffix):
@@ -192,7 +254,7 @@ def datatype_of_method(method_name):
         return 'func'
     if re.search('dti', name, re.IGNORECASE):
         return 'dwi'
-    if re.search('flash|rare', name, re.IGNORECASE):
+    if re.search('flash|rare|mge', name, re.IGNORECASE):
         return 'anat'
     if re.search('fieldmap', name, re.IGNORECASE):
         return 'fmap'
@@ -201,38 +263,90 @@ def datatype_of_method(method_name):
     return 'etc'
 
 
-def is_localizer_protocol(visu_pars):
+def fieldmap_plan(visu_pars, frame_groups, has_hz_sibling=False):
+    """Return ``[(suffix, start, end), ...]`` rows for a Bruker FieldMap reco.
+
+    Bruker FieldMap reconstructions come in three layouts across PV5.1-PV360:
+    1. PV5.1 dual-frame ``['Hz', 'a.u.']`` (2 volumes: B0 map + magnitude) ->
+       ``[('fieldmap', None, None), ('magnitude', None, None)]`` (selected by
+       volume index from the split list, without cropping Z).
+    2. PV6/PV7/PV360 single 3D B0 map (``VisuCoreDataUnits = 'Hz'/'rad/s'/'T'``) ->
+       ``[('fieldmap', None, None)]``.
+    3. Separate magnitude reco (``VisuCoreDataUnits = None/'a.u.'``):
+       when the same scan also carries a Hz ``fieldmap`` reco
+       (``has_hz_sibling=True``), emit ``[('magnitude', None, None)]`` to
+       satisfy BIDS Case 3 (``FIELDMAP_WITHOUT_MAGNITUDE_FILE``); otherwise 2
+       echoes -> ``[('magnitude1', None, None), ('magnitude2', None, None)]``
+       and single volume -> ``[('magnitude', None, None)]``.
+    """
+    from .loader import _bids_fieldmap_units
+
+    raw_units = get_value(visu_pars, 'VisuCoreDataUnits')
+    units_seq = (list(raw_units)
+                 if isinstance(raw_units, (list, tuple)) or hasattr(raw_units, '__array__')
+                 else ([raw_units] if raw_units is not None else []))
+    n_echo = next((int(size) for name, size in (frame_groups or ()) if name == 'echo'), 1)
+
+    if len(units_seq) >= 2 and _bids_fieldmap_units(units_seq[0]) is not None \
+            and _bids_fieldmap_units(units_seq[1]) is None:
+        return [('fieldmap', None, None), ('magnitude', None, None)]
+    if units_seq and _bids_fieldmap_units(units_seq[0]) is not None:
+        return [('fieldmap', None, None)]
+    if has_hz_sibling:
+        return [('magnitude', None, None)]
+    if n_echo == 2:
+        return [('magnitude1', None, None), ('magnitude2', None, None)]
+    return [('magnitude', None, None)]
+
+
+def is_localizer_protocol(visu_pars, acqp=None):
     """True when the acquisition protocol names a localizer/tripilot scan."""
-    protocol = get_value(visu_pars, 'VisuAcquisitionProtocol')
+    protocol = (get_value(visu_pars, 'VisuAcquisitionProtocol')
+                or get_value(acqp, 'ACQ_protocol_name')
+                or get_value(acqp, 'ACQ_scan_name'))
     return bool(protocol and re.search('tripilot|localizer', str(protocol), re.IGNORECASE))
 
 
-def predict_conversion(method, visu_pars, frame_groups):
+def predict_conversion(method, visu_pars, frame_groups, acqp=None):
     """Predicted BIDS ``{'datatype', 'suffix'}`` for one reconstruction, or None.
 
-    `method` is the scan's method file and `frame_groups` the ``(name, size)``
-    list from ``api.helper.frame_groups``. None means pvraw would not convert
-    this reconstruction into the validated tree without the user's say -- a
-    localizer, a derived stack with no single BIDS suffix, a single-volume
-    EPI, or a method the rules do not recognise. No heuristic goes beyond
-    the datasheet-prefill rules on purpose.
+    `method` is the scan's method file (falling back to ``acqp.ACQ_method`` on
+    legacy PV2/3 scans without a PVM ``method`` file) and `frame_groups` the
+    ``(name, size)`` list from ``api.helper.frame_groups``. None means pvraw
+    would not convert this reconstruction into the validated tree without the
+    user's say -- a localizer, a derived stack with no single BIDS suffix, a
+    single-volume EPI, or a method the rules do not recognise. No heuristic
+    goes beyond the datasheet-prefill rules on purpose.
 
-    A field map predicts ``{'datatype': 'fmap', 'suffix': None}``: it converts
-    to a fieldmap/magnitude pair, so no single suffix names it.
+    A field map predicts ``{'datatype': 'fmap', 'suffix': None}`` when one
+    reconstruction splits into multiple suffixes (e.g. PV5.1 fieldmap+magnitude
+    or 2-echo magnitude1+magnitude2), or the single suffix when unambiguous.
     """
-    method_name = get_value(method, 'Method')
-    if method_name is None or is_localizer_protocol(visu_pars):
+    method_name = get_value(method, 'Method') or get_value(acqp, 'ACQ_method')
+    if method_name is None or is_localizer_protocol(visu_pars, acqp=acqp):
+        return None
+    if is_non_mri_modality(visu_pars):
         return None
     method_name = str(method_name)
     if derived.is_derived(frame_groups):
-        found = derived.isa_map(visu_pars)
-        return {'datatype': 'anat', 'suffix': found[1]} if found else None
-    if asl.labeling_type(method_name):
+        found = derived.isa_map(visu_pars, method=method)
+        if found:
+            return {'datatype': 'anat', 'suffix': found[1]}
+        if derived.dti_maps(visu_pars):
+            return {'datatype': 'dwi', 'suffix': None}
+        return None
+    if derived.is_derived_registered(visu_pars):
+        return None
+    if asl.is_paired_asl(method_name, method, visu_pars):
         return {'datatype': 'perf', 'suffix': 'asl'}
+    if asl.labeling_type(method_name):
+        # Single-mode FAIR (SELECTIVE/NONSELECTIVE) lacks control/label pairs.
+        return None
     datatype = datatype_of_method(method_name)
     if datatype == 'func':
         try:
-            repetitions = int(get_value(method, 'PVM_NRepetitions', 1) or 1)
+            repetitions = int(get_value(method, 'PVM_NRepetitions')
+                              or get_value(acqp, 'NR') or 1)
         except Exception:
             repetitions = 1
         # A BOLD time-series needs more than one volume (BIDS BOLD_NOT_4D).
@@ -242,6 +356,17 @@ def predict_conversion(method, visu_pars, frame_groups):
     if datatype == 'fmap':
         return {'datatype': 'fmap', 'suffix': None}
     if datatype == 'anat':
+        if re.search('rarevtr', method_name, re.IGNORECASE):
+            # Variable-TR RAREVTR stacks vary TR across FG_MOVIE; only single-TR
+            # acquisitions map to a standard anatomical suffix.
+            multi_tr = any(name == 'movie' and size > 1 for name, size in frame_groups)
+            if multi_tr:
+                return None
+            multi_echo = any(name == 'echo' and size > 1 for name, size in frame_groups)
+            return {'datatype': 'anat', 'suffix': 'MESE' if multi_echo else 'T2w'}
+        if re.search('mge', method_name, re.IGNORECASE):
+            multi_echo = any(name == 'echo' and size > 1 for name, size in frame_groups)
+            return {'datatype': 'anat', 'suffix': 'MEGRE' if multi_echo else 'T2starw'}
         if re.search('msme', method_name, re.IGNORECASE):
             # Only a genuinely multi-echo reconstruction is a MESE; a
             # single-echo MSME is a plain T2-weighted image.

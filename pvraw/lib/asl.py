@@ -131,6 +131,60 @@ def labeling_type(method):
     return None
 
 
+def is_paired_asl(method_name, method, visu_pars):
+    """True when the scan is a paired label/control ASL acquisition.
+
+    Single-mode FAIR (``SELECTIVE`` or ``NONSELECTIVE``, with no ``FG_IRMODE``
+    axis) cannot form a BIDS ``aslcontext.tsv`` and must not be routed to
+    ``perf/asl``. When ``VisuFGOrderDesc`` is absent (e.g. minimal unit stubs),
+    falls back to checking the method name and ``PVM_FairMode``.
+    """
+    if not labeling_type(method_name):
+        return False
+    fair_mode = str(get_value(method, 'PVM_FairMode') or get_value(method, 'FairMode') or '').upper()
+    if fair_mode in ('SELECTIVE', 'NONSELECTIVE'):
+        return False
+    if get_value(visu_pars, 'VisuFGOrderDesc') is not None:
+        try:
+            return labelling_axis(visu_pars) is not None
+        except InvalidValueInField:
+            return False
+    return True
+
+
+def _ti_axis(visu_pars, n_values):
+    """Index into ``_axes(visu_pars)`` that varies ``VisuAcqInversionTime``."""
+    axes = _axes(visu_pars)
+    if not axes:
+        return None
+    # Prefer explicit dependency declaration in VisuFGOrderDesc + VisuGroupDepVals.
+    desc = get_value(visu_pars, 'VisuFGOrderDesc')
+    dep_vals = get_value(visu_pars, 'VisuGroupDepVals')
+    if desc is not None and dep_vals is not None:
+        rows = desc if isinstance(desc[0], (list, tuple)) else [desc]
+        dep_rows = dep_vals if isinstance(dep_vals[0], (list, tuple)) else [dep_vals]
+        vol_pos = 0
+        for r in rows:
+            name = str(r[1])
+            if name == _SLICE_GROUP:
+                continue
+            start, count = int(r[3]), int(r[4])
+            dep_names = [str(dep_rows[i][0]) for i in range(start, min(start + count, len(dep_rows)))]
+            if 'VisuAcqInversionTime' in dep_names and int(r[0]) == n_values:
+                return vol_pos
+            vol_pos += 1
+    # Fallback: pick the non-labelling axis whose size equals n_values.
+    found = labelling_axis(visu_pars)
+    label_pos = found[0] if found is not None else -1
+    for pos, (_, size) in enumerate(axes):
+        if pos != label_pos and size == n_values:
+            return pos
+    for pos, (_, size) in enumerate(axes):
+        if size == n_values:
+            return pos
+    return None
+
+
 def _first_number(*candidates):
     """The first candidate that is a plain number.
 
@@ -183,9 +237,25 @@ def sidecar_fields(method_name, method, visu_pars, types, n_slices=None):
         if isinstance(thickness, (int, float)):
             fields['LabelingSlabThickness'] = float(thickness)
     else:
-        duration = get_value(method, 'CASL_LabelTime')
-        if isinstance(duration, (int, float)):
+        duration = _first_number(get_value(method, 'CASL_LabelTime'),
+                                 get_value(method, 'PVM_CaslLabelTime'))
+        if duration is not None:
             fields['LabelingDuration'] = duration / 1000.0
+        distance = _first_number(get_value(method, 'CASL_LabelSliceOffset'),
+                                 get_value(method, 'PVM_CaslLabelSliceOffset'))
+        if distance is not None:
+            fields['LabelingDistance'] = distance
+        grad = _first_number(get_value(method, 'CASL_LabelGradient'),
+                             get_value(method, 'PVM_CaslLabelGradient'))
+        if grad is not None and grad > 0:
+            fields['LabelingPulseAverageGradient'] = grad
+        coil = get_value(method, 'CASL_LabelCoil') or get_value(method, 'PVM_CaslLabelCoil')
+        if coil is not None:
+            coil_norm = str(coil).strip().lower()
+            if coil_norm == 'resonator':
+                fields['CASLType'] = 'single-coil'
+            elif coil_norm in ('labelingcoil', 'separate', 'separatecoil', 'doublecoil'):
+                fields['CASLType'] = 'double-coil'
 
     delay = post_labeling_delay(kind, method, visu_pars, types)
     if delay is not None:
@@ -240,8 +310,9 @@ def post_labeling_delay(kind, method, visu_pars, types):
     label pair rather than being listed once.
     """
     if kind == 'CASL':
-        value = get_value(method, 'CASL_PostLabelTime')
-        return value / 1000.0 if isinstance(value, (int, float)) else None
+        value = _first_number(get_value(method, 'CASL_PostLabelTime'),
+                              get_value(method, 'PVM_CaslPostLabelTime'))
+        return value / 1000.0 if value is not None else None
 
     inversion = get_value(visu_pars, 'VisuAcqInversionTime')
     if inversion is None:
@@ -251,8 +322,17 @@ def post_labeling_delay(kind, method, visu_pars, types):
         return values[0]
     if len(types) % len(values):
         return None
-    # The written order is what volume_types already resolved; the TI list is in
-    # acquisition order along its own axis, so tile it to the volume count.
+    # Unravel along the TI frame-group axis in Fortran order (same as volume_types),
+    # so INTERLEAVED2 (FG_IRMODE, FG_MOVIE) pairs each TI across control/label
+    # instead of tiling cyclically.
+    axes = _axes(visu_pars)
+    ti_pos = _ti_axis(visu_pars, len(values))
+    if axes and ti_pos is not None:
+        sizes = [size for _, size in axes]
+        total = int(np.prod(sizes))
+        if total == len(types):
+            return [values[np.unravel_index(v, sizes, order='F')[ti_pos]]
+                    for v in range(total)]
     repeats = len(types) // len(values)
     return [v for _ in range(repeats) for v in values] if repeats > 1 else values
 

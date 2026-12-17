@@ -145,8 +145,8 @@ are elided here for width — your file has more):
 RawData,SubjID,SessID,ScanID,RecoID,DataType,task,acq,...,modality,b0group,Start,End
 UNC_PV6.0.1_FLASH_TurboRARE_EPI,None,None,6,1,anat,,,...,,,,
 UNC_PV6.0.1_FLASH_TurboRARE_EPI,None,None,7,1,anat,,,...,,,,
-UNC_PV6.0.1_FLASH_TurboRARE_EPI,None,None,10,1,fmap,,,...,fieldmap,,0,1
-UNC_PV6.0.1_FLASH_TurboRARE_EPI,None,None,10,1,fmap,,,...,magnitude,,1,2
+UNC_PV6.0.1_FLASH_TurboRARE_EPI,None,None,10,1,fmap,,,...,fieldmap,,,
+UNC_PV6.0.1_FLASH_TurboRARE_EPI,None,None,10,1,fmap,,,...,magnitude,,,
 UNC_PV6.0.1_FLASH_TurboRARE_EPI,None,None,11,1,etc,,,...,,,,
 ```
 
@@ -164,8 +164,8 @@ Leave everything else exactly as it is, including scan 11's `etc`. Save the
 file.
 
 Notice what `bids_helper` had already done: it recognised scan 10 as a
-two-echo field map and split it into `fieldmap` and `magnitude` rows using the
-`Start`/`End` volume ranges.
+two-echo field map and split it into `fieldmap` and `magnitude` rows; `bids_convert`
+selects the Hz map and magnitude volumes automatically by modality.
 
 ## 7. Convert to BIDS
 

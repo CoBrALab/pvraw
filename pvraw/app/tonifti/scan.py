@@ -62,19 +62,21 @@ class ScanToNifti(Scan, BaseMethods):
                                   subj_position = subj_position)
 
     def get_dataobj(self, reco_id: int | None = None,
-                    scale_mode: Literal['header', 'apply'] | None = None):
+                    scale_mode: Literal['header', 'apply', 'none'] | None = None):
         scale_mode = scale_mode or self.scale_mode
-        scale_correction = not (not scale_mode or scale_mode == 'header')
+        scale_correction = scale_mode == 'apply'
         if reco_id:
             self.set_scaninfo(reco_id)
         return super().get_dataobj(scanobj = self,
                                    reco_id = reco_id,
                                    scale_correction = scale_correction)
 
-    def get_data_dict(self, reco_id: int | None = None):
+    def get_data_dict(self, reco_id: int | None = None,
+                      scale_correction: bool = False):
         if reco_id:
             self.set_scaninfo(reco_id)
-        return super().get_data_dict(scanobj=self, reco_id=reco_id)
+        return super().get_data_dict(scanobj=self, reco_id=reco_id,
+                                     scale_correction=scale_correction)
 
     def get_affine_dict(self, reco_id: int | None = None,
                         subj_type: str | None = None,

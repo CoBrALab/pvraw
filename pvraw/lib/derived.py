@@ -31,6 +31,31 @@ ISA_MAPS = {
     't2 relaxation time': ('T2map', 1e-3),
 }
 
+#: BIDS 1.11.2 raw ``dwi/ScannerDerivatives`` suffixes extracted from Bruker
+#: ``FG_DTI`` reconstructions.
+#:
+#: Verified against BIDS 1.11.2 schema definitions and real ParaVision DTI stacks:
+#:   * ``DTI_FA`` -> ``FA`` (fractional anisotropy, unitless)
+#:   * ``DTI_TRACE`` -> ``ADC`` (Bruker stores Mean Diffusivity (Dxx+Dyy+Dzz)/3
+#:     in mm^2/s, which is the Apparent Diffusion Coefficient)
+#:   * ``DTI_A0`` -> ``S0map`` (fitted b=0 intensity in arbitrary units)
+#:   * ``DTI_TWI`` -> ``trace`` (BIDS defines ``trace`` as the trace-weighted DWI
+#:     intensity image, not the diffusivity tensor trace)
+DTI_ID_MAPS = {
+    'DTI_FA': 'FA',
+    'DTI_TRACE': 'ADC',
+    'DTI_A0': 'S0map',
+    'DTI_TWI': 'trace',
+}
+DTI_COMMENT_MAPS = {
+    'fractional anisotropy': 'FA',
+    'trace': 'ADC',
+    'tensor trace': 'ADC',
+    'intensity': 'S0map',
+    'trace weighted image': 'trace',
+}
+DTI_SUFFIXES = frozenset({'FA', 'ADC', 'S0map', 'trace', 'colFA', 'expADC'})
+
 
 def element_comments(visu_pars):
     """The per-element labels of a frame group, as a list of strings."""
@@ -42,6 +67,16 @@ def element_comments(visu_pars):
     return [str(c) for c in comments]
 
 
+def element_ids(visu_pars):
+    """The per-element IDs (``VisuFGElemId``) of a frame group, as a list of strings."""
+    ids = get_value(visu_pars, 'VisuFGElemId')
+    if ids is None:
+        return []
+    if isinstance(ids, str):
+        return [ids]
+    return [str(i) for i in ids]
+
+
 def is_derived(frame_groups):
     """True when a reconstruction was computed by ParaVision rather than acquired.
 
@@ -50,13 +85,69 @@ def is_derived(frame_groups):
     return any(name in DERIVED_FRAME_GROUPS for name, _ in frame_groups)
 
 
-def isa_map(visu_pars):
+def is_derived_registered(visu_pars):
+    """True for secondary registered/reformatted recos (e.g. PV360 OrthoReformating)."""
+    return str(get_value(visu_pars, 'VisuSeriesTypeId') or '').strip().upper() == 'DERIVED_REGISTERED'
+
+
+def _dti_is_single_volume(visu_pars):
+    """True when ``FG_DTI`` is the only non-slice frame group."""
+    desc = get_value(visu_pars, 'VisuFGOrderDesc')
+    if desc is None:
+        return True
+    rows = desc if isinstance(desc[0], (list, tuple)) else [desc]
+    extra = [str(r[1]) for r in rows if str(r[1]) not in ('FG_DTI', 'FG_SLICE')]
+    return not extra
+
+
+def dti_maps(visu_pars):
+    """``[(index, bids_suffix), ...]`` for BIDS 1.11.2 ``dwi/ScannerDerivatives``
+    inside a ParaVision ``FG_DTI`` reconstruction stack.
+
+    Returns ``[]`` when this is not a single-volume-per-map ``FG_DTI`` stack or
+    carries no recognised DTI derivative elements.
+    """
+    if visu_pars is None or not _dti_is_single_volume(visu_pars):
+        return []
+    found = []
+    seen = set()
+    ids = element_ids(visu_pars)
+    if ids:
+        for idx, eid in enumerate(ids):
+            suffix = DTI_ID_MAPS.get(eid.strip())
+            if suffix and suffix not in seen:
+                found.append((idx, suffix))
+                seen.add(suffix)
+        if found:
+            return found
+    for idx, comment in enumerate(element_comments(visu_pars)):
+        suffix = DTI_COMMENT_MAPS.get(comment.strip().lower())
+        if suffix and suffix not in seen:
+            found.append((idx, suffix))
+            seen.add(suffix)
+    return found
+
+
+def _is_gradient_echo_t2(visu_pars, method=None):
+    """True when a T2 relaxation ISA fit comes from a gradient-echo sequence (T2*)."""
+    echo_type = str(get_value(visu_pars, 'VisuAcqEchoSequenceType') or '')
+    if 'gradient' in echo_type.lower():
+        return True
+    method_name = str(get_value(method, 'Method') or '')
+    if any(tok in method_name.upper() for tok in ('MGE', 'T2S', 'FLASH')):
+        return True
+    seq_name = str(get_value(visu_pars, 'VisuAcqSequenceName') or '')
+    return any(tok in seq_name.upper() for tok in ('MGE', 'T2S', 'FLASH'))
+
+
+def isa_map(visu_pars, method=None):
     """``(index, suffix, scale)`` for the parametric map inside an ISA stack.
 
     ``None`` when this is not an ISA fit, or is one whose fitted quantity has no
-    raw BIDS suffix. The index is into the last dimension of the converted image:
-    the ISA frame group is the only non-slice frame axis, and the converter moves
-    slice to axis 2, so element *k* is ``dataobj[..., k]``.
+    raw BIDS suffix. Gradient-echo T2 relaxation fits (e.g. MGE) emit
+    ``T2starmap`` rather than ``T2map``. The index is into the last dimension of
+    the converted image: the ISA frame group is the only non-slice frame axis,
+    and the converter moves slice to axis 2, so element *k* is ``dataobj[..., k]``.
 
     Found by label rather than by position on purpose -- the position happens to be
     stable across the corpus, but the label is what actually states the meaning.
@@ -67,6 +158,8 @@ def isa_map(visu_pars):
         entry = ISA_MAPS.get(comment.strip().lower())
         if entry:
             suffix, scale = entry
+            if suffix == 'T2map' and _is_gradient_echo_t2(visu_pars, method=method):
+                suffix = 'T2starmap'
             return index, suffix, scale
     return None
 
