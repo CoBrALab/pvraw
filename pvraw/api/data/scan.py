@@ -9,16 +9,12 @@ shape, dtype, scaling factors, the image itself -- goes through a `brukerapi`
 from __future__ import annotations
 
 import warnings
-from typing import TYPE_CHECKING
 
 from brukerapi.dataset import LOAD_STAGES, Dataset
+from brukerapi.folders import Processing
 from brukerapi.jcampdx import JCAMPDX
 
 from pvraw.api.analyzer import AffineAnalyzer, BaseAnalyzer, ScanInfoAnalyzer
-
-if TYPE_CHECKING:
-
-    from brukerapi.folders import Processing
 
 
 class ScanInfo(BaseAnalyzer):
@@ -56,9 +52,12 @@ class Scan(BaseAnalyzer):
         visualisation parameters (which make it a ``Processing``) and a
         ``2dseq``; PROCNO folders are numbered.
         """
-        return sorted(int(proc.path.name)
-                      for proc in self._recos()
-                      if proc.path.name.isdigit() and (proc.path / '2dseq').exists())
+        recos = sorted(int(proc.path.name)
+                       for proc in self._recos()
+                       if proc.path.name.isdigit() and (proc.path / '2dseq').exists())
+        if not recos and isinstance(self.pvobj, Processing) and (self.pvobj.path / '2dseq').exists():
+            return [1]
+        return recos
 
     def _recos(self) -> list:
         # Normally the PROCNOs sit under the scan's `pdata`. The list includes
@@ -96,8 +95,15 @@ class Scan(BaseAnalyzer):
 
     def _get_reco(self, reco_id: int | None) -> Processing:
         for proc in self._recos():
-            if proc.path.name.isdigit() and int(proc.path.name) == reco_id:
+            if (proc.path.name.isdigit()
+                    and int(proc.path.name) == reco_id
+                    and (proc.path / '2dseq').exists()):
                 return proc
+        if (reco_id == 1
+                and isinstance(self.pvobj, Processing)
+                and not self.pvobj.path.name.isdigit()
+                and (self.pvobj.path / '2dseq').exists()):
+            return self.pvobj
         raise KeyError(f'RecoID:[{reco_id}] not found in ScanID:[{self.pvobj.path.name}]')
 
     def get_visu_pars(self, reco_id: int | None = None):
@@ -183,7 +189,7 @@ class Scan(BaseAnalyzer):
         return self.get_dataset(recos[0]).parameters.get('visu_pars')
 
     def get_affine_analyzer(self, reco_id: int | None = None) -> AffineAnalyzer:
-        info = self.get_scaninfo(reco_id) if reco_id else self.info
+        info = self.get_scaninfo(reco_id) if reco_id is not None else self.info
         return AffineAnalyzer(info, self.get_dataset(reco_id))
 
     @property

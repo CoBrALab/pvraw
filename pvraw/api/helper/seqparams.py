@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from pvraw.lib import tabular
 from pvraw.lib.utils import get_value
 
@@ -53,8 +55,13 @@ class SeqParams(BaseHelper):
         self.inversion_time = get_value(visu_pars, 'VisuAcqInversionTime')
         if self.inversion_time is None:
             acq_ti = get_value(acqp, 'ACQ_inversion_time')
-            if isinstance(acq_ti, (int, float)) and acq_ti > 0:
-                self.inversion_time = acq_ti
+            if acq_ti is not None and not isinstance(acq_ti, bool):
+                try:
+                    ti_arr = np.atleast_1d(np.asarray(acq_ti, dtype=float))
+                except (TypeError, ValueError):
+                    ti_arr = None
+                if ti_arr is not None and ti_arr.size and np.any(ti_arr > 0):
+                    self.inversion_time = acq_ti
         self.flip_angle = _first_present(
             get_value(visu_pars, 'VisuAcqFlipAngle'),
             get_value(acqp, 'ACQ_flip_angle'),

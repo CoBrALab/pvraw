@@ -16,18 +16,42 @@ if TYPE_CHECKING:
     from pvraw.api.data import ScanInfo
 
 
+#: Frame-group axes whose 4th dimension represents sequential acquisition time
+#: (or a temporal/dynamic volume series). Any other non-spatial, non-echo axis
+#: (e.g. ``isa``, ``dti``, ``complex``, ``coil``, ``flow``, ``contrast_map``,
+#: ``reconstruction``, ``orient``, or an unknown custom FG) is treated as
+#: non-temporal so ``pixdim[4]`` and ``slice_duration`` are not fabricated from
+#: total scan time.
+_TEMPORAL_AXES = frozenset({
+    'cycle',
+    'movie',
+    'cardiac_movie',
+    'resp_movie',
+    'time_course',
+    'repetition',
+    'evolution',
+    'contrast_agent',
+    'diffusion',
+    'irmode',
+    'frame',
+})
+
+
 class Header:
     info: ScanInfo
     scale_mode: int
     nifti1image: Nifti1Image
+    pack_index: int
     
     def __init__(self, 
                  scaninfo: ScanInfo,
                  nifti1image: Nifti1Image,
-                 scale_mode: Literal['header', 'apply'] | None = None):
+                 scale_mode: Literal['header', 'apply', 'none'] | None = None,
+                 pack_index: int = 0):
         self.info = scaninfo
         self.scale_mode = 1 if scale_mode == 'header' else 0
         self.nifti1image = nifti1image
+        self.pack_index = pack_index
         self.nifti1image.header.default_x_flip = False
         self._set_scale_params()
         self._set_sliceorder()
@@ -40,26 +64,117 @@ class Header:
         image = getattr(self.info, 'image', None)
         return isinstance(image, dict) and image.get('dim') == 3
 
+    def _is_non_temporal_4d(self) -> bool:
+        dataarray = getattr(self.info, 'dataarray', None)
+        if not isinstance(dataarray, dict):
+            return False
+        fgs = dataarray.get('frame_groups')
+        if fgs:
+            extra = [
+                str(lbl).lower() for lbl, sz in fgs
+                if str(lbl).lower() not in ('spatial', 'slice', 'echo') and int(sz) > 1
+            ]
+            return bool(extra) and any(lbl not in _TEMPORAL_AXES for lbl in extra)
+        labels = dataarray.get('axis_labels')
+        if not labels:
+            return False
+        extra = [str(lbl).lower() for lbl in labels
+                 if str(lbl).lower() not in ('spatial', 'slice', 'echo')]
+        return bool(extra) and any(lbl not in _TEMPORAL_AXES for lbl in extra)
+
+    @staticmethod
+    def _slice_code_from_order(order: list[int], scheme_fallback: int = 0) -> int:
+        """Map a 0-based local slice acquisition order to its NIfTI slice_code."""
+        n = len(order)
+        if n <= 1:
+            return scheme_fallback
+        if sorted(order) != list(range(n)):
+            return 0
+        if n == 2:
+            if order == [0, 1]:
+                return scheme_fallback if scheme_fallback in (1, 3) else 1
+            if order == [1, 0]:
+                return scheme_fallback if scheme_fallback in (2, 4, 5, 6) else 2
+            return 0
+        patterns = {
+            1: list(range(n)),                                           # NIFTI_SLICE_SEQ_INC
+            2: list(range(n - 1, -1, -1)),                               # NIFTI_SLICE_SEQ_DEC
+            3: list(range(0, n, 2)) + list(range(1, n, 2)),              # NIFTI_SLICE_ALT_INC
+            4: list(range(n - 1, -1, -2)) + list(range(n - 2, -1, -2)),  # NIFTI_SLICE_ALT_DEC
+            5: list(range(1, n, 2)) + list(range(0, n, 2)),              # NIFTI_SLICE_ALT_INC2
+            6: list(range(n - 2, -1, -2)) + list(range(n - 1, -1, -2)),  # NIFTI_SLICE_ALT_DEC2
+        }
+        for code, pattern in patterns.items():
+            if order == pattern:
+                return code
+        return 0
+
+    def _pack_is_reverse(self) -> bool:
+        """Whether this slice package's 2D slices were flipped by disk_reverse_slice_order."""
+        rev_each = self.info.slicepack.get('reverse_slice_order_each_pack')
+        if isinstance(rev_each, (list, tuple)) and 0 <= self.pack_index < len(rev_each):
+            return bool(rev_each[self.pack_index])
+        return bool(self.info.slicepack.get('reverse_slice_order', False))
+
     def _set_sliceorder(self):
         # 3D acquisitions phase-encode the k-axis partitions rather than acquiring
         # sequential 2D slices, so slice_code stays 0 (NIFTI_SLICE_UNKNOWN).
         if self._is_3d_acquisition():
             self.nifti1image.header['slice_code'] = 0
             return
-        # Bruker PVM_ObjOrderScheme -> NIfTI slice_code. Enum spellings are taken
-        # verbatim from the ParaVision installs: PV5.1 emits Sequential /
-        # Reverse_sequential / Interlaced, PV6.0.1 emits Sequential /
-        # Reverse_interlaced / Interlaced. Interlaced maps to NIFTI_SLICE_ALT_INC
-        # (even-first); the scheme name alone cannot distinguish ALT_INC from
-        # ALT_INC2 (odd-first), so slice-timing consumers should still cross-check
-        # the acquisition order. Anything unmapped (e.g. User_defined_slice_scheme)
-        # stays 0 = NIFTI_SLICE_UNKNOWN.
-        slice_code = {
-            'Sequential':         1,   # NIFTI_SLICE_SEQ_INC
-            'Reverse_sequential': 2,   # NIFTI_SLICE_SEQ_DEC
-            'Interlaced':         3,   # NIFTI_SLICE_ALT_INC
-            'Reverse_interlaced': 4,   # NIFTI_SLICE_ALT_DEC
-        }.get(self.info.slicepack['slice_order_scheme'], 0)
+        # Bruker PVM_ObjOrderList / PVM_ObjOrderScheme -> NIfTI slice_code.
+        # In multi-package acquisitions PVM_ObjOrderScheme applies globally across
+        # all slices, so individual packages can have shifted interlaced parity
+        # (e.g. pack 1 of a 3x5 Interlaced scan acquires [1,3,0,2,4] = ALT_INC2=5).
+        # Derive per-package slice_code directly from PVM_ObjOrderList when
+        # available, flipping local indices (k' = N-1-k) for any package whose
+        # 2D disk_reverse_slice_order flipped the slice axis.
+        num_slices = self.nifti1image.shape[2] if self.nifti1image.ndim >= 3 else 0
+        odd_multi = num_slices >= 3 and (num_slices % 2 == 1)
+        is_reverse = self._pack_is_reverse()
+        if is_reverse:
+            scheme_map = {
+                'Sequential':         2,                      # NIFTI_SLICE_SEQ_DEC
+                'Reverse_sequential': 1,                      # NIFTI_SLICE_SEQ_INC
+                'Interlaced':         4,                      # NIFTI_SLICE_ALT_DEC
+                'Reverse_interlaced': 5 if odd_multi else 3,  # ALT_INC2 / ALT_INC
+            }
+        else:
+            scheme_map = {
+                'Sequential':         1,                      # NIFTI_SLICE_SEQ_INC
+                'Reverse_sequential': 2,                      # NIFTI_SLICE_SEQ_DEC
+                'Interlaced':         3,                      # NIFTI_SLICE_ALT_INC
+                'Reverse_interlaced': 6 if odd_multi else 4,  # ALT_DEC2 / ALT_DEC
+            }
+
+        scheme = self.info.slicepack.get('slice_order_scheme')
+        counts = self.info.slicepack.get('num_slices_each_pack') or []
+        num_packs = len(counts) if counts else int(self.info.slicepack.get('num_slice_packs') or 1)
+        order_list = self.info.slicepack.get('slice_order_list')
+
+        slice_code = None
+        if order_list is not None and counts and 0 <= self.pack_index < len(counts):
+            total_slices = sum(int(c) for c in counts)
+            count = int(counts[self.pack_index])
+            if (
+                len(order_list) == total_slices
+                and sorted(order_list) == list(range(total_slices))
+                and (num_slices == 0 or count == num_slices)
+            ):
+                first = sum(int(c) for c in counts[:self.pack_index])
+                local_order = [s - first for s in order_list if first <= s < first + count]
+                if is_reverse:
+                    local_order = [count - 1 - s for s in local_order]
+                slice_code = self._slice_code_from_order(
+                    local_order, scheme_fallback=scheme_map.get(scheme, 0)
+                )
+
+        if slice_code is None:
+            if num_packs > 1 and scheme not in ('Sequential', 'Reverse_sequential'):
+                # Without PVM_ObjOrderList, per-package interlaced parity is unknown.
+                slice_code = 0
+            else:
+                slice_code = scheme_map.get(scheme, 0)
 
         if slice_code == 0:
             warnings.warn(
@@ -93,7 +208,7 @@ class Header:
         # (The old cycle time_step = ScanTime/num_cycles is a per-cycle interval
         # that disagrees whenever a cycle spans more than one volume, and it only
         # ran when a cycle frame group was detected.)
-        if self.nifti1image.ndim >= 4:
+        if self.nifti1image.ndim >= 4 and not self._is_non_temporal_4d():
             scan_time = self.info.cycle.get('scan_time')
             num_volumes = self.nifti1image.shape[3]
             if isinstance(scan_time, (int, float, np.integer, np.floating)) \

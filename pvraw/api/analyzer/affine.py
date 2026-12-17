@@ -58,49 +58,114 @@ def _safe_float_array(value):
         return np.array(out, dtype=float)
 
 
-def _legacy_2dseq_affines(dataset):
-    """TEMPORARY ADR 0002 fallback: derive DICOM LPS 4x4 affine(s) for legacy
-    PV2.x-3.x 2dseq reconstructions without ``visu_pars``.
+def _legacy_slice_order(acqp, method, imnd, count: int):
+    """Return a slice acquisition-order permutation of ``0..count-1``, or None.
+
+    Checks ``ACQ_obj_order`` (exact match), ``PVM_ObjOrderList``,
+    ``IMND_obj_order``/``IMND_slice_list``, and finally derives the per-slice
+    order from ``ACQ_obj_order`` when ``NI`` is an integer multiple of
+    ``NSLICES`` (e.g. multi-echo or multi-movie 2D scans).
+    """
+    expected = list(range(count))
+
+    def _valid_perm(raw):
+        if raw is None:
+            return None
+        try:
+            arr = np.atleast_1d(np.asarray(raw, dtype=int)).reshape(-1)
+        except (TypeError, ValueError):
+            return None
+        if arr.size == count and sorted(arr.tolist()) == expected:
+            return arr
+        return None
+
+    obj_order = get_value(acqp, 'ACQ_obj_order')
+    for candidate in (
+        obj_order,
+        get_value(method, 'PVM_ObjOrderList'),
+        get_value(imnd, 'IMND_obj_order'),
+        get_value(imnd, 'IMND_slice_list'),
+    ):
+        perm = _valid_perm(candidate)
+        if perm is not None:
+            return perm
+
+    if obj_order is not None:
+        try:
+            arr = np.atleast_1d(np.asarray(obj_order, dtype=int)).reshape(-1)
+        except (TypeError, ValueError):
+            arr = None
+        if arr is not None and arr.size > count and arr.size % count == 0:
+            factor = arr.size // count
+            for derived in (arr[::factor] // factor, arr[:count]):
+                perm = _valid_perm(derived)
+                if perm is not None:
+                    return perm
+    return None
+
+
+def _pack_transposition(transp_arr: np.ndarray, first: int, nslices: int) -> int:
+    """Resolve ``RECO_transposition`` for the package starting at slice ``first``."""
+    if transp_arr.size <= 1:
+        return int(transp_arr[0]) if transp_arr.size == 1 else 0
+    if transp_arr.size == nslices:
+        return int(transp_arr[first])
+    if nslices > 0 and transp_arr.size % nslices == 0:
+        stride = transp_arr.size // nslices
+        return int(transp_arr[first * stride])
+    return int(transp_arr[min(first, transp_arr.size - 1)])
+
+
+def _legacy_2dseq_geometry(dataset):
+    """TEMPORARY ADR 0002 fallback: derive ``(packages, affines)`` in DICOM LPS
+    for legacy PV2.x-3.x 2dseq reconstructions without ``visu_pars``.
 
     Upstream issue/PR: https://github.com/isi-nmr/brukerapi-python/pull/237
     (``_legacy_2dseq_geometry``). ``brukerapi==0.5.0`` raises
     ``UnsupportedDatasetType`` for ``affine_of_package`` when ``visu_pars`` is
     absent. When a newer ``brukerapi`` containing #237 is installed,
-    ``AffineAnalyzer`` uses ``dataset.affine_of_package`` directly and this
-    function is not called.
+    ``AffineAnalyzer`` and ``SlicePack`` use ``brukerapi``'s properties directly
+    and this function is not called.
 
-    Removal condition: delete this function and the fallback branch in
-    ``AffineAnalyzer.__init__`` once a ``brukerapi`` release carrying
+    Removal condition: delete this function, ``_legacy_2dseq_affines``,
+    ``_legacy_slice_order``, ``_pack_transposition``, and the fallback branches
+    in ``AffineAnalyzer``/``SlicePack`` once a ``brukerapi`` release carrying
     isi-nmr/brukerapi-python#237 is published and the minimum ``brukerapi``
     floor in ``pyproject.toml`` is raised to it (see ADR 0002 Addendum).
 
-    Follows FILE_FORMAT.md §§5.4, 6.9, 12, 13.3 using ``RECO_fov`` (cm -> mm),
-    ``RECO_size``, ``RECO_transposition``, and ``acqp``/``imnd`` gradient
+    Follows FILE_FORMAT.md §§5.4, 6.9, 7.10, 12, 13.3 and mirrors ``brukerapi``'s
+    ``acquisition_affines`` using ``RECO_fov`` (cm -> mm), ``RECO_size``,
+    per-package ``RECO_transposition``, and ``acqp``/``method``/``imnd`` gradient
     matrices and offsets.
     """
     acqp = dataset.parameters.get('acqp')
+    method = dataset.parameters.get('method')
     reco = dataset.parameters.get('reco')
     imnd = dataset.parameters.get('imnd')
+    d3proc = dataset.parameters.get('d3proc')
     grad = get_value(acqp, 'ACQ_grad_matrix')
     if grad is None:
         raise UnsupportedDatasetType(
             f'legacy image affine for {dataset.path}, which carries no ACQ_grad_matrix,')
 
     matrices = np.asarray(grad, dtype=float).reshape(-1, 3, 3)
-    obj_order = get_value(acqp, 'ACQ_obj_order')
-    if matrices.shape[0] > 1 and obj_order is not None:
-        order = np.atleast_1d(np.asarray(obj_order, dtype=int)).reshape(-1)
-        if order.size == matrices.shape[0]:
+    if matrices.shape[0] > 1:
+        order = _legacy_slice_order(acqp, method, imnd, matrices.shape[0])
+        if order is not None:
             matrices = matrices[np.argsort(order)]
 
     dim = int(get_value(acqp, 'ACQ_dim') or get_value(imnd, 'IMND_dim') or len(dataset.shape_block))
-    nslices = int(get_value(acqp, 'NSLICES') or matrices.shape[0])
+    nslices = int(get_value(acqp, 'NSLICES') or get_value(imnd, 'IMND_n_slices') or matrices.shape[0])
 
     fov_cm = _safe_float_array(get_value(reco, 'RECO_fov'))
     if fov_cm is None:
         fov_cm = _safe_float_array(get_value(imnd, 'IMND_fov'))
     if fov_cm is None:
         fov_cm = _safe_float_array(get_value(acqp, 'ACQ_fov'))
+    if fov_cm is None and d3proc is not None:
+        pr_sta = _safe_float_array(get_value(d3proc, 'PR_STA'))
+        if pr_sta is not None and pr_sta.size >= dim and np.all(pr_sta[:dim] > 0):
+            fov_cm = pr_sta[:dim]
     if fov_cm is None or fov_cm.size < 2:
         raise UnsupportedDatasetType(
             f'legacy image affine for {dataset.path}, which carries no FOV,')
@@ -110,7 +175,8 @@ def _legacy_2dseq_affines(dataset):
     if size is None or size.size < 2:
         size = np.array(dataset.shape_block, dtype=float)
     transp = get_value(reco, 'RECO_transposition')
-    t0 = int(np.atleast_1d(transp)[0]) if transp is not None else 0
+    transp_arr = (np.atleast_1d(np.asarray(transp, dtype=int)).reshape(-1)
+                  if transp is not None else np.array([0], dtype=int))
 
     read_off = _safe_float_array(get_value(acqp, 'ACQ_read_offset'))
     if read_off is None:
@@ -124,12 +190,11 @@ def _legacy_2dseq_affines(dataset):
     offs = [np.zeros(1) if v is None else v for v in (read_off, phase_off, slice_off)]
 
     sepn = _safe_float_array(get_value(acqp, 'ACQ_slice_sepn'))
-    thick = _safe_float_array(get_value(acqp, 'ACQ_slice_thick') or get_value(imnd, 'IMND_slice_thick'))
-    if nslices <= 1:
-        default_spacing = float(thick[0]) if (thick is not None and thick[0] > 0) else 1.0
-    else:
-        default_spacing = (float(sepn[0]) if (sepn is not None and sepn[0] > 0)
-                           else (float(thick[0]) if (thick is not None and thick[0] > 0) else 1.0))
+    thick_raw = get_value(acqp, 'ACQ_slice_thick')
+    if thick_raw is None:
+        thick_raw = get_value(imnd, 'IMND_slice_thick')
+    thick = _safe_float_array(thick_raw)
+    thick_val = float(thick[0]) if (thick is not None and thick[0] > 0) else 1.0
 
     # Group consecutive slices sharing the same gradient orientation into packages.
     packages = []
@@ -148,9 +213,20 @@ def _legacy_2dseq_affines(dataset):
     def _at(arr, idx):
         return arr[min(idx, len(arr) - 1)]
 
+    def _pack_sepn(pack_idx: int, first: int) -> float:
+        if sepn is None or sepn.size == 0:
+            return thick_val
+        if sepn.size == len(packages):
+            val = float(sepn[pack_idx])
+        elif sepn.size > first:
+            val = float(sepn[first])
+        else:
+            val = float(sepn[0])
+        return val if val > 0 else thick_val
+
     affines = []
     frame = VISU_DICOM_PV_MATRIX
-    for first, count in packages:
+    for pack_idx, (first, count) in enumerate(packages):
         matrix = _at(matrices, first)
         read, phase, normal = (frame @ matrix.T).T
         centre = frame @ (matrix.T @ [_at(v, first) for v in offs])
@@ -160,18 +236,40 @@ def _legacy_2dseq_affines(dataset):
             step = fov[2] / size[2]
             cols.append(normal * step)
             origin = origin - normal * (fov[2] / 2.0)
+        elif count <= 1:
+            # Single-slice package: use slice thickness (not inter-slice sepn).
+            step = thick_val
+            cols.append(normal * step)
         else:
-            step = default_spacing
-            if count > 1 and len(offs[2]) > first + 1 and offs[2][first + 1] != offs[2][first]:
+            step = _pack_sepn(pack_idx, first)
+            if len(offs[2]) > first + 1 and offs[2][first + 1] != offs[2][first]:
                 step = offs[2][first + 1] - offs[2][first]
             cols.append(normal * step)
-        if t0 > 0:
-            a, b = (0, dim - 1) if t0 >= dim else (t0 - 1, t0)
+
+        t_pack = _pack_transposition(transp_arr, first, nslices)
+        if t_pack > 0:
+            a, b = (0, dim - 1) if t_pack >= dim else (t_pack - 1, t_pack)
             cols[a], cols[b] = cols[b], cols[a]
+
+        if dim == 2 and count <= 1:
+            # Per FILE_FORMAT.md §12, single-slice VisuCoreOrientation[2] is the
+            # right-handed completion of the (possibly transposed) in-plane axes.
+            n0, n1 = np.linalg.norm(cols[0]), np.linalg.norm(cols[1])
+            if n0 > 0 and n1 > 0:
+                cols[2] = np.cross(cols[0] / n0, cols[1] / n1) * abs(step)
+
         aff = np.eye(4)
         aff[:3, :3] = np.column_stack(cols)
         aff[:3, 3] = origin
         affines.append(aff)
+    return packages, affines
+
+
+def _legacy_2dseq_affines(dataset):
+    """TEMPORARY ADR 0002 fallback: derive DICOM LPS 4x4 affine(s) for legacy
+    PV2.x-3.x 2dseq without ``visu_pars`` pending isi-nmr/brukerapi-python#237.
+    """
+    _, affines = _legacy_2dseq_geometry(dataset)
     return affines[0] if len(affines) == 1 else affines
 
 
