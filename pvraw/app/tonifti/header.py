@@ -36,7 +36,16 @@ class Header:
         self._set_sform_qform()
         self._set_cal_and_descrip()
         
+    def _is_3d_acquisition(self) -> bool:
+        image = getattr(self.info, 'image', None)
+        return isinstance(image, dict) and image.get('dim') == 3
+
     def _set_sliceorder(self):
+        # 3D acquisitions phase-encode the k-axis partitions rather than acquiring
+        # sequential 2D slices, so slice_code stays 0 (NIFTI_SLICE_UNKNOWN).
+        if self._is_3d_acquisition():
+            self.nifti1image.header['slice_code'] = 0
+            return
         # Bruker PVM_ObjOrderScheme -> NIfTI slice_code. Enum spellings are taken
         # verbatim from the ParaVision installs: PV5.1 emits Sequential /
         # Reverse_sequential / Interlaced, PV6.0.1 emits Sequential /
@@ -65,7 +74,7 @@ class Header:
         # (k), spanning the whole volume, so record that. The freq/phase entries
         # of dim_info are left unset here: mapping them onto the reoriented image
         # axes belongs with PhaseEncodingDirection, not this field.
-        if self.nifti1image.ndim >= 3:
+        if self.nifti1image.ndim >= 3 and not self._is_3d_acquisition():
             self.nifti1image.header.set_dim_info(slice=2)
             self.nifti1image.header['slice_start'] = 0
             self.nifti1image.header['slice_end'] = self.nifti1image.shape[2] - 1
@@ -91,9 +100,10 @@ class Header:
                     and not isinstance(scan_time, bool) and scan_time > 0 and num_volumes:
                 time_step = (scan_time / num_volumes) / 1000
                 self.nifti1image.header['pixdim'][4] = time_step
-                num_slices = self.info.slicepack['num_slices_each_pack'][0]
-                if num_slices:
-                    self.nifti1image.header['slice_duration'] = time_step / num_slices
+                if not self._is_3d_acquisition():
+                    num_slices = self.nifti1image.shape[2] if self.nifti1image.ndim >= 3 else 0
+                    if num_slices:
+                        self.nifti1image.header['slice_duration'] = time_step / num_slices
             self.nifti1image.header.set_xyzt_units('mm', 'sec')
         else:
             self.nifti1image.header.set_xyzt_units('mm')

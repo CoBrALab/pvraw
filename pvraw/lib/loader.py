@@ -412,9 +412,6 @@ class BrukerLoader:
         scanobj = self._study.get_scan(scan_id)
         return scanobj.get_dataset(reco_id).parameters
 
-    def get_bdata(self, scan_id):
-        return self._get_bdata(self.get_method(scan_id))
-
     def get_frame_groups(self, scan_id, reco_id):
         """``(name, size)`` for each Frame Group of a reconstruction."""
         from pvraw.api.helper import frame_groups
@@ -427,7 +424,9 @@ class BrukerLoader:
         separately, so it is not multi-echo here.
         """
         visu_pars = self._get_visu_pars(scan_id, reco_id)
-        protocol = str(get_value(visu_pars, 'VisuAcquisitionProtocol') or '')
+        protocol = str(get_value(visu_pars, 'VisuAcquisitionProtocol')
+                       or get_value(self.get_acqp(scan_id), 'ACQ_protocol_name')
+                       or '')
         if 'FieldMap' in protocol:
             return False
         for name, size in self.get_frame_groups(scan_id, reco_id):
@@ -455,9 +454,14 @@ class BrukerLoader:
             from nibabel import Nifti1Image
             sl = slice(crop[0], crop[1])
             objs = niiobj if isinstance(niiobj, list) else [niiobj]
-            objs = [Nifti1Image(np.asarray(o.dataobj)[..., sl], o.affine, o.header)
-                    for o in objs]
-            niiobj = objs if isinstance(niiobj, list) else objs[0]
+            cropped = []
+            for o in objs:
+                if o.ndim < 4:
+                    raise InvalidApproach(
+                        f'Cannot crop volumes on a {o.ndim}D image (shape={o.shape}); '
+                        'Start/End cropping requires a 4D volume axis.')
+                cropped.append(Nifti1Image(np.asarray(o.dataobj)[..., sl], o.affine, o.header))
+            niiobj = cropped if isinstance(niiobj, list) else cropped[0]
         return niiobj
 
     @property
@@ -467,32 +471,27 @@ class BrukerLoader:
     def save_nifti(self, scan_id, reco_id, filename, dir='./', ext='nii.gz',
                 crop=None, scale_mode='header'):
         niiobj = self.get_niftiobj(scan_id, reco_id, crop=crop, scale_mode=scale_mode)
+        written = []
         if isinstance(niiobj, list):
             for i, nii in enumerate(niiobj):
-                output_path = os.path.join(dir,
-                                           f'{filename}-{str(i+1).zfill(2)}.{ext}')
+                stem = f'{filename}-{str(i+1).zfill(2)}'
+                output_path = os.path.join(dir, f'{stem}.{ext}')
                 nii.to_filename(output_path)
+                written.append((stem, nii))
         else:
             output_path = os.path.join(dir, f'{filename}.{ext}')
             niiobj.to_filename(output_path)
+            written.append((filename, niiobj))
+        return written
 
     # - FSL bval, bvec, and bmat
     @staticmethod
     def _reorient_bvecs(bvecs, affine):
-        """Express diffusion gradient vectors in the saved NIfTI voxel frame.
+        """Project world/patient-frame gradient vectors ``(3, N)`` into voxel axes.
 
-        ``bvecs`` is (3, N) as read from PVM_DwGradVec, assumed to be in the
-        scanner/world frame. The affine maps voxel -> world
-        (world = R.diag(zooms).voxel + t), so a world-frame direction g is
-        R^T @ g in voxel axes, where R is the normalized direction-cosine matrix.
-        For an axis-aligned acquisition R is a signed permutation and this is a
-        no-op up to axis order/sign -- it only rotates OBLIQUE acquisitions, for
-        which the previous unrotated vectors were already wrong.
-
-        CAVEAT: that PVM_DwGradVec is world-frame has not been validated against a
-        phantom with known gradient directions, and the FSL bvec handedness
-        convention is not applied here; verify oblique DWI before trusting the
-        b-vectors for tractography.
+        The affine maps voxel -> patient/world (``world = R @ diag(zooms) @ voxel + t``),
+        so a patient-frame direction ``g`` is ``R.T @ g`` in voxel axes, where
+        ``R`` is the normalized direction-cosine matrix of ``affine``.
         """
         rot = np.asarray(affine, dtype=float)[:3, :3]
         norms = np.linalg.norm(rot, axis=0)
@@ -500,29 +499,183 @@ class BrukerLoader:
         rot = rot / norms
         return rot.T @ bvecs
 
-    def save_bdata(self, scan_id, filename, dir='./', reco_id=1, num_volumes=None):
-        bvals, bvecs = self._get_bdata(self.get_method(scan_id))
+    @staticmethod
+    def _bvecs_from_bmatrix(bmats, ref_vecs=None):
+        """Extract unit principal eigenvectors ``(3, N)`` from voxel-frame B-matrices.
+
+        ``bmats`` has shape ``(N, 3, 3)`` in voxel coordinates. Zero-diffusion
+        volumes (zero reference gradient or negligible eigenvalue) emit ``[0, 0, 0]``.
+        Eigenvector sign is aligned with ``ref_vecs`` ``(3, N)`` when supplied.
+        """
+        bmats = np.asarray(bmats, dtype=float).reshape(-1, 3, 3)
+        n = bmats.shape[0]
+        bvecs = np.zeros((3, n), dtype=float)
+        for i in range(n):
+            if ref_vecs is not None and i < ref_vecs.shape[1] \
+                    and np.linalg.norm(ref_vecs[:, i]) < 1e-6:
+                continue
+            sym = 0.5 * (bmats[i] + bmats[i].T)
+            evals, evecs = np.linalg.eigh(sym)
+            if evals[-1] < 1e-6:
+                continue
+            vec = evecs[:, -1]
+            if ref_vecs is not None and i < ref_vecs.shape[1] \
+                    and float(np.dot(vec, ref_vecs[:, i])) < 0:
+                vec = -vec
+            bvecs[:, i] = vec
+        return bvecs
+
+    @staticmethod
+    def _apply_fsl_handedness(bvecs, final_affine):
+        """Apply the FSL/BIDS radiological handedness convention to voxel bvecs.
+
+        FSL/BIDS interprets ``.bvec`` in radiological voxel order: when the
+        written NIfTI affine has positive determinant (neurological storage,
+        e.g. RAS/LPI), negate the first component (``bvecs[0] *= -1``).
+        """
+        bvecs = np.array(bvecs, dtype=float, copy=True)
+        if np.linalg.det(np.asarray(final_affine, dtype=float)[:3, :3]) > 0:
+            bvecs[0, :] = -bvecs[0, :]
+        return bvecs
+
+    def get_bdata(self, scan_id, reco_id=None, *, voxel_frame=False, pack_idx=0):
+        """Return ``(bvals, bvecs)`` for a diffusion scan.
+
+        With ``voxel_frame=False`` (legacy default), returns the raw normalized
+        method ``(PVM_DwEffBval, PVM_DwGradVec)``. With ``voxel_frame=True``,
+        derives voxel-frame FSL/BIDS ``.bvec`` for slice package ``pack_idx``
+        from the DICOM-LPS diffusion B-matrix (``VisuAcqDiffusionBMatrix`` /
+        ``PVM_DwBMatPat``) projected through ``brukerapi``'s per-package LPS
+        affine (invariant to subject pose and quadruped frame), falling back to
+        ``PVM_DwBMat`` / ``PVM_DwGradVec`` with transposition and slice-order
+        transforms on PV5.1, and applying the FSL radiological x-flip when
+        ``det(final_affine[:3, :3]) > 0``.
+        """
+        method = self.get_method(scan_id)
+        if not voxel_frame:
+            return self._get_bdata(method)
+
+        bvals, gvecs_raw = self._get_bdata(method)
+        rid = reco_id if reco_id is not None else (self.avail_reco_id.get(scan_id) or [1])[0]
+        params = self._parameters(scan_id, rid)
+        visu_pars = params.get('visu_pars')
+        reco = params.get('reco')
+
+        # Build the logical (r, p, s) -> voxel transform S/P for sign alignment
+        # and PV5.1 fallback. ParaVision image axes run (-read, -phase, +slice)
+        # (FILE_FORMAT.md 12); RECO_transposition swaps (0, 1) when 1.
+        transp = get_value(visu_pars, 'VisuCoreTransposition')
+        if transp is None:
+            transp = get_value(reco, 'RECO_transposition')
+        if transp is not None:
+            transp_arr = np.atleast_1d(transp)
+            t0 = int(transp_arr[min(pack_idx, len(transp_arr) - 1)])
+        else:
+            t0 = 0
+        rev = 'reverse' in str(get_value(visu_pars, 'VisuCoreDiskSliceOrder') or '').lower()
+        t_mat = np.diag([-1.0, -1.0, -1.0 if rev else 1.0])
+        if t0 == 1:
+            t_mat = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]) @ t_mat
+        ref_vox = t_mat @ gvecs_raw
+
+        # Primary (PV6/PV7/PV360): project patient-frame DICOM LPS B-matrix
+        # directly into voxel coordinates via brukerapi's LPS rotation R_bapi.
+        bpat = get_value(visu_pars, 'VisuAcqDiffusionBMatrix')
+        if bpat is None:
+            bpat = get_value(method, 'PVM_DwBMatPat')
+        bvecs = None
+        if bpat is not None:
+            try:
+                ds = self._study.get_scan(scan_id).get_dataset(rid)
+                aff_bapi = np.asarray(ds.affine_of_package(pack_idx), dtype=float)
+                r_bapi = aff_bapi[:3, :3]
+                norms = np.linalg.norm(r_bapi, axis=0)
+                norms[norms == 0] = 1.0
+                r_bapi = r_bapi / norms
+                bpat_arr = np.asarray(bpat, dtype=float).reshape(-1, 3, 3)
+                bvox = np.einsum('ij,njk,kl->nil', r_bapi.T, bpat_arr, r_bapi)
+                bvecs = self._bvecs_from_bmatrix(bvox, ref_vecs=ref_vox)
+            except Exception as exc:
+                warnings.warn(f'Could not project patient B-matrix ({exc}); falling back.',
+                              UserWarning)
+
+        # PV5.1 fallback: PVM_DwBMat is in logical (read, phase, slice) axes.
+        if bvecs is None:
+            bmat = get_value(method, 'PVM_DwBMat')
+            if bmat is not None:
+                bmat_arr = np.asarray(bmat, dtype=float).reshape(-1, 3, 3)
+                bvox = np.einsum('ij,njk,lk->nil', t_mat, bmat_arr, t_mat)
+                bvecs = self._bvecs_from_bmatrix(bvox, ref_vecs=ref_vox)
+
+        # Minimal fallback when only PVM_DwGradVec is available.
+        if bvecs is None:
+            direct = str(get_value(method, 'PVM_DwDirectScale') or 'No').lower() == 'yes'
+            if direct:
+                try:
+                    ds = self._study.get_scan(scan_id).get_dataset(rid)
+                    aff_bapi = np.asarray(ds.affine_of_package(pack_idx), dtype=float)
+                    bvecs = self._reorient_bvecs(gvecs_raw, aff_bapi)
+                except Exception:
+                    bvecs = gvecs_raw
+            else:
+                bvecs = ref_vox
+
+        # Apply FSL radiological handedness based on the written NIfTI affine.
+        try:
+            final_affine = self.get_affine(scan_id, rid)
+            if isinstance(final_affine, list):
+                final_affine = final_affine[min(pack_idx, len(final_affine) - 1)]
+            bvecs = self._apply_fsl_handedness(bvecs, final_affine)
+        except Exception as exc:
+            warnings.warn('Could not determine NIfTI handedness for b-vectors '
+                          f'({exc}); skipping FSL x-flip.', UserWarning)
+        return bvals, bvecs
+
+    def save_bdata(self, scan_id, filename, dir='./', reco_id=1, num_volumes=None, crop=None,
+                   pack_idx=0):
+        bvals, bvecs = self.get_bdata(scan_id, reco_id=reco_id, voxel_frame=True,
+                                      pack_idx=pack_idx)
         # A multi-cycle/repetition DWI keeps every repeat as a separate volume, so
         # the image holds an integer multiple of the per-direction gradient count
         # with the diffusion block repeated per cycle (FG_CYCLE is the outer frame
-        # group). Tile bval/bvec to one entry per volume so they match the NIfTI
-        # (a per-direction count vs a multi-volume image is BIDS VOLUME_COUNT_MISMATCH).
-        if num_volumes and len(bvals) and num_volumes > len(bvals) \
-                and num_volumes % len(bvals) == 0:
-            reps = num_volumes // len(bvals)
-            bvals = np.tile(bvals, reps)
-            bvecs = np.tile(bvecs, reps)
-        # Reorient the gradient vectors into the saved image's voxel frame so FSL
-        # and BIDS tools read them consistently with the NIfTI. No-op for
-        # axis-aligned scans; only rotates oblique ones. See _reorient_bvecs.
-        try:
-            affine = self.get_affine(scan_id, reco_id)
-            if isinstance(affine, list):
-                affine = affine[0]
-            bvecs = self._reorient_bvecs(bvecs, affine)
-        except Exception as exc:
-            warnings.warn('Could not reorient b-vectors into the image frame '
-                          f'({exc}); writing them unrotated.', UserWarning)
+        # group). Tile to the full acquired sequence BEFORE slicing ``crop`` so
+        # crop indices match the NIfTI volume axis (BIDS VOLUME_COUNT_MISMATCH).
+        if len(bvals):
+            total_volumes = None
+            if crop is not None:
+                try:
+                    fgs = self.get_frame_groups(scan_id, reco_id)
+                except Exception:
+                    fgs = ()
+                vol_prod = 1
+                for name, size in fgs:
+                    if name not in ('slice', 'echo'):
+                        vol_prod *= int(size)
+                if vol_prod > len(bvals):
+                    total_volumes = vol_prod
+                if total_volumes is None:
+                    try:
+                        nr = (
+                            get_value(self.get_method(scan_id), 'PVM_NRepetitions')
+                            or get_value(self.get_acqp(scan_id), 'NR')
+                        )
+                    except Exception:
+                        nr = None
+                    if nr is not None and int(nr) > 1:
+                        total_volumes = len(bvals) * int(nr)
+            elif num_volumes:
+                total_volumes = num_volumes
+
+            if total_volumes and total_volumes > len(bvals) \
+                    and total_volumes % len(bvals) == 0:
+                reps = total_volumes // len(bvals)
+                bvals = np.tile(bvals, reps)
+                bvecs = np.tile(bvecs, reps)
+
+        if crop is not None:
+            sl = slice(crop[0], crop[1])
+            bvals = bvals[sl]
+            bvecs = bvecs[:, sl]
         output_path = os.path.join(dir, filename)
 
         with open(f'{output_path}.bval', 'w') as bval_fobj:
@@ -1027,18 +1180,9 @@ class BrukerLoader:
     # DTI
     @staticmethod
     def _get_bdata(method):
-        """Extract, format, and return diffusion bval and bvec"""
-        bvals = np.array(get_value(method, 'PVM_DwEffBval'))
-        bvecs = np.array(np.asarray(get_value(method, 'PVM_DwGradVec')).T)
-        # Correct for single b-vals
-        if np.size(bvals) < 2:
-            bvals = np.array([bvals])
-        # Normalize bvecs
-        bvecs_axis = 0
-        bvecs_L2_norm = np.atleast_1d(np.linalg.norm(bvecs, 2, bvecs_axis))
-        bvecs_L2_norm[bvecs_L2_norm < 1e-15] = 1
-        bvecs = bvecs / np.expand_dims(bvecs_L2_norm, bvecs_axis)
-        return bvals, bvecs
+        """Extract, format, and return diffusion bval and bvec."""
+        from pvraw.api.helper.diffusion import extract_bdata
+        return extract_bdata(method)
 
     @staticmethod
     def _get_dim_info(visu_pars, dataset=None):

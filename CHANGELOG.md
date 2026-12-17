@@ -7,6 +7,24 @@ All notable changes to this project are recorded here. The format follows
 Released versions are on [PyPI](https://pypi.org/project/pvraw/) and on the
 [releases page](https://github.com/CoBrALab/pvraw/releases).
 
+## Unreleased
+
+### Changed
+
+- **Breaking (geometry):** `Biped` reconstructions now convert from DICOM LPS to NIfTI RAS
+  (`diag(-1, -1, 1)`), matching NIfTI convention. Re-convert `Biped` outputs if comparing
+  coordinates with earlier releases (#145).
+- **Breaking (DWI):** `.bvec` files are now derived in the image voxel frame from the
+  patient-frame diffusion B-matrix (`VisuAcqDiffusionBMatrix`/`PVM_DwBMatPat`) with FSL
+  radiological handedness and per-package geometry. Re-convert DWI scans rather than mixing
+  old and new `.bvec` files (#145).
+
+### Fixed
+
+- **Critical (scaling):** Fixed a cross-reconstruction cache bug in `BaseMethods.update_nifti1header`
+  where secondary reconstructions (`reco_id > 1`) inherited `scl_slope`/`scl_inter` from
+  reconstruction 1. Secondary reconstructions converted with 1.2.0 should be re-converted (#145).
+
 ## 1.2.0 — 2026-11-02
 
 ### Changed

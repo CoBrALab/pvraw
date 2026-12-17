@@ -60,7 +60,10 @@ def normalized_axes(labels, shape):
     match.
     """
     labels, shape = list(labels), list(shape)
-    if 'slice' in labels:
+    # For a 3D multi-package volume (e.g. PV360 OrthoReformating), axes 0..2 are
+    # already spatial (x, y, z) and the trailing 'slice' axis indexes packages;
+    # swapping it into axis 2 would corrupt the 3D volume into (x, y, n_packs, z).
+    if 'slice' in labels and labels[:3] != ['spatial', 'spatial', 'spatial']:
         axis = labels.index('slice')
         if axis != 2:
             labels[axis], labels[2] = labels[2], labels[axis]

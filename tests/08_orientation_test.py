@@ -157,32 +157,35 @@ def test_manual_table_is_self_consistent():
 # --- declared vs actual position ---------------------------------------------
 
 def test_no_override_undoes_the_declaration():
-    """With no --position the declared frame is rotated into the Head_Prone frame.
+    """With no --position the declared frame is rotated into the Head_Prone frame
+    and then converted from DICOM LPS to NIfTI RAS (diag(-1, -1, 1)).
 
-    The SAMRI case: a prone mouse declared Head_Supine comes out of Visu half a
-    turn about F->H from one declared Head_Prone, and R(Head_Supine) = Rz(pi)
-    brings it back. A Head_Prone declaration is left alone.
+    A prone biped declared Head_Supine gets R(Head_Supine) = Rz(pi) followed by
+    LPS->RAS = diag(-1, -1, 1) -> identity; a Head_Prone declaration gets only
+    LPS->RAS = diag(-1, -1, 1).
     """
+    lps_to_ras = np.diag([-1.0, -1.0, 1.0])
     supine = AffineAnalyzer._correct_orientation(np.eye(4), 'Head_Supine', 'Biped')
     prone = AffineAnalyzer._correct_orientation(np.eye(4), 'Head_Prone', 'Biped')
-    assert np.allclose(supine[:3, :3], _rot(rad_z=PI), atol=1e-9)
-    assert np.allclose(prone, np.eye(4), atol=1e-9)
+    assert np.allclose(supine[:3, :3], lps_to_ras @ _rot(rad_z=PI), atol=1e-9)
+    assert np.allclose(prone[:3, :3], lps_to_ras, atol=1e-9)
 
 
 @pytest.mark.parametrize('declared', ALL_POSES)
 @pytest.mark.parametrize('actual', ALL_POSES)
 def test_override_is_the_actual_position(declared, actual):
-    """--position X means 'the animal lay like X': rotation = R(X).T @ R(declared)."""
+    """--position X means 'the animal lay like X': LPS->RAS @ R(X).T @ R(declared)."""
+    lps_to_ras = np.diag([-1.0, -1.0, 1.0])
     got = AffineAnalyzer._correct_orientation(np.eye(4), declared, 'Biped', actual)[:3, :3]
-    want = _rot(**get_pose_rotation(actual)).T @ _rot(**get_pose_rotation(declared))
+    want = lps_to_ras @ _rot(**get_pose_rotation(actual)).T @ _rot(**get_pose_rotation(declared))
     assert np.allclose(got, want, atol=1e-9)
 
 
 @pytest.mark.parametrize('pose', ALL_POSES)
 def test_override_equal_to_declared_trusts_the_file(pose):
-    """Saying the animal lay as declared leaves brukerapi's (declared-frame) affine alone."""
+    """Saying the animal lay as declared converts brukerapi's LPS affine to NIfTI RAS."""
     got = AffineAnalyzer._correct_orientation(np.eye(4), pose, 'Biped', pose)
-    assert np.allclose(got, np.eye(4), atol=1e-9)
+    assert np.allclose(got, np.diag([-1.0, -1.0, 1.0, 1.0]), atol=1e-9)
 
 
 def test_override_default_equals_head_prone():
@@ -257,16 +260,18 @@ def test_biped_not_corrected():
 def test_quadruped_correction_applied_after_pose():
     """The animal correction is a fixed-frame convention change.
 
-    It must left-multiply the pose rotation (Q @ P), not be folded into it,
-    otherwise the pose angles would be interpreted in already-rotated axes --
-    the failure mode reported upstream in BrkRaw/brkraw#228. Exercised on the
-    single affine implementation, ``AffineAnalyzer._correct_orientation``, with
-    the ParaVision subject types Biped/Quadruped (FILE_FORMAT.md 7.5).
+    Both Biped and Quadruped convert DICOM LPS to NIfTI RAS (diag(-1, -1, 1));
+    Quadruped additionally rotates Primate RAS -> Rodent RAS by Rx(-pi/2),
+    left-multiplied after the pose rotation (so Rx(-pi/2) @ diag(-1, -1, 1)
+    equals Ry(pi) @ Rx(-pi/2) on the LPS frame).
     """
     biped = AffineAnalyzer._correct_orientation(np.eye(4), 'Head_Supine', 'Biped')
     quad = AffineAnalyzer._correct_orientation(np.eye(4), 'Head_Supine', 'Quadruped')
-    q = rotate_affine(np.eye(4), rad_x=-PI / 2, rad_y=PI)[:3, :3]
-    assert np.allclose(quad[:3, :3], q @ biped[:3, :3], atol=1e-9)
+    q_ras = rotate_affine(np.eye(4), rad_x=-PI / 2)[:3, :3]
+    assert np.allclose(quad[:3, :3], q_ras @ biped[:3, :3], atol=1e-9)
+    # Also verify exact algebraic equivalence to Ry(pi) @ Rx(-pi/2) on raw LPS.
+    q_lps = rotate_affine(np.eye(4), rad_x=-PI / 2, rad_y=PI)[:3, :3]
+    assert np.allclose(quad[:3, :3], q_lps @ _rot(rad_z=PI), atol=1e-9)
 
 
 # --- API path on real data -------------------------------------------------

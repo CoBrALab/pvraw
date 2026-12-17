@@ -414,8 +414,12 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
             if re.search('dwi', row.modality, re.IGNORECASE):
                 # DTI parameter (FSL style); one bval/bvec per written volume
                 nvol = nii.shape[3] if nii.ndim >= 4 else 1
-                dset.save_bdata(row.ScanID, current, dir=row.Dir, reco_id=row.RecoID,
-                                num_volumes=nvol)
+                bkwargs = {'dir': row.Dir, 'reco_id': row.RecoID, 'num_volumes': nvol}
+                if crop is not None:
+                    bkwargs['crop'] = crop
+                if len(chunks) > 1:
+                    bkwargs['pack_idx'] = i
+                dset.save_bdata(row.ScanID, current, **bkwargs)
             # magnitude data does not require JSON (BIDS)
             # ASL needs a volume-by-volume context file next to the image. Without
             # it the validator silently skips ELEVEN checks: aslcontext is an
@@ -506,19 +510,52 @@ def set_rescale(args):
     return 'header'
 
 
-def save_meta_files(study, args, scan_id, reco_id, output_fname):
+def save_meta_files(study, args, scan_id, reco_id, output_fname, written=None):
     """Write the files that go next to a converted NIfTI.
 
     The JSON sidecar is always written; ``-b/--bids`` no longer gates it and is
-    kept only so existing command lines still parse. The NIfTI is already on
-    disk when this runs, so a sidecar that cannot be built is a warning, not a
-    failed conversion.
+    kept only so existing command lines still parse. When ``save_nifti`` split
+    a scan across multiple files (echoes or slice packages), pass ``written``
+    so each file receives a matched sidecar with its own EchoTime/num_slices.
     """
-    method = str(get_value(study.get_method(scan_id), 'Method'))
-    if re.search('dti', method, re.IGNORECASE):
-        study.save_bdata(scan_id, output_fname, reco_id=reco_id)
-    try:
-        study.save_json(scan_id, reco_id, output_fname)
-    except Exception as e:
-        warnings.warn(f'JSON sidecar not written for ScanID:{scan_id}, '
-                      f'RecoID:{reco_id} ({e})', stacklevel=2)
+    method = str(get_value(study.get_method(scan_id), 'Method') or '')
+    if not method and hasattr(study, 'get_acqp'):
+        method = str(get_value(study.get_acqp(scan_id), 'ACQ_method') or '')
+    entries = written if written else [(output_fname, None)]
+    is_me = False
+    if len(entries) > 1 and hasattr(study, 'is_multi_echo'):
+        try:
+            is_me = bool(study.is_multi_echo(scan_id, reco_id))
+        except Exception:
+            is_me = False
+
+    for idx, (stem, nii) in enumerate(entries):
+        nvol = nii.shape[3] if (nii is not None and nii.ndim >= 4) else None
+        nslices = nii.shape[2] if (nii is not None and nii.ndim >= 3) else None
+        if re.search('dti', method, re.IGNORECASE):
+            bkwargs = {'reco_id': reco_id}
+            if nvol is not None:
+                bkwargs['num_volumes'] = nvol
+            if not is_me and len(entries) > 1:
+                bkwargs['pack_idx'] = idx
+            study.save_bdata(scan_id, stem, **bkwargs)
+        try:
+            jkwargs = {}
+            if is_me:
+                jkwargs['condition'] = ['me', idx]
+            elif re.search('fieldmap', method, re.IGNORECASE) and hasattr(study, 'get_visu_pars'):
+                visu_pars = study.get_visu_pars(scan_id, reco_id)
+                from .loader import _bids_fieldmap_units
+                raw_units = get_value(visu_pars, 'VisuCoreDataUnits')
+                unit_at_idx = (raw_units[idx]
+                               if (isinstance(raw_units, (list, tuple, np.ndarray))
+                                   and idx < len(raw_units))
+                               else raw_units)
+                if _bids_fieldmap_units(unit_at_idx) is not None:
+                    jkwargs['condition'] = ['fm', None]
+            if nslices is not None:
+                jkwargs['num_slices'] = nslices
+            study.save_json(scan_id, reco_id, stem, **jkwargs)
+        except Exception as e:
+            warnings.warn(f'JSON sidecar not written for ScanID:{scan_id}, '
+                          f'RecoID:{reco_id} ({e})', stacklevel=2)

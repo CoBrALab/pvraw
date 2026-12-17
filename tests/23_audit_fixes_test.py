@@ -2,12 +2,16 @@
 
 import zipfile
 
+import nibabel as nib
 import numpy as np
 import pytest
 
-from pvraw.api.analyzer.affine import _safe_float_array
+from pvraw.api.analyzer.affine import AffineAnalyzer, _safe_float_array
 from pvraw.api.data.study import _archive_root
+from pvraw.api.helper.base import normalized_axes
+from pvraw.app.tonifti.header import Header
 from pvraw.lib import reference, tabular
+from pvraw.lib.loader import BrukerLoader
 from pvraw.lib.utils import _excel_col, get_bids_ref_obj, meta_get_value
 
 
@@ -15,6 +19,23 @@ class _Params(dict):
     def get_parameter(self, key):
         val = self[key]
         return type('_Val', (), {'value': val, 'val_str': str(val), 'nested': val})()
+
+
+# --------------------------------------------------------------------------- #
+# Biped LPS -> RAS orientation fix
+# --------------------------------------------------------------------------- #
+
+def test_biped_affine_converts_dicom_lps_to_nifti_ras():
+    """Biped (primate/human) affines must convert DICOM LPS -> NIfTI RAS."""
+    aff_lps = np.array([
+        [1.0, 0.0, 0.0, 10.0],
+        [0.0, 1.0, 0.0, 20.0],
+        [0.0, 0.0, 1.0, 30.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    ras = AffineAnalyzer._correct_orientation(aff_lps, 'Head_Prone', 'Biped')
+    expected = np.diag([-1.0, -1.0, 1.0, 1.0]) @ aff_lps
+    assert np.allclose(ras, expected, atol=1e-6)
 
 
 # --------------------------------------------------------------------------- #
@@ -176,6 +197,162 @@ def test_get_bids_ref_obj_without_json_template_merges_modality_tables():
     row_fm = type('_Row', (), {'modality': 'fieldmap'})()
     ref_fm = get_bids_ref_obj(None, row_fm)
     assert 'EchoTime1' in ref_fm and 'EchoTime2' in ref_fm
+
+
+def test_dwi_bmatrix_projection_and_fsl_handedness(tmp_path):
+    """Exercise BrukerLoader.get_bdata(..., voxel_frame=True) on oblique and
+    multi-package stub scans, plus PV5.1 fallback and save_bdata crop-after-tile."""
+    theta = np.deg2rad(35.0)
+    # Asymmetric oblique rotation so R.T @ B @ R != R @ B @ R.T.
+    r_pack0 = np.array([
+        [np.cos(theta), -np.sin(theta), 0.0],
+        [np.sin(theta),  np.cos(theta), 0.0],
+        [0.0,            0.0,           1.0],
+    ])
+    # Second package with a different (coronal) orientation.
+    r_pack1 = np.array([
+        [1.0,  0.0, 0.0],
+        [0.0,  0.0, 1.0],
+        [0.0, -1.0, 0.0],
+    ])
+    aff_pack0 = np.eye(4)
+    aff_pack0[:3, :3] = r_pack0 @ np.diag([0.5, 0.5, 1.0])
+    aff_pack1 = np.eye(4)
+    aff_pack1[:3, :3] = r_pack1 @ np.diag([0.5, 0.5, 1.0])
+
+    # Known patient-frame diffusion gradient along [0, 1, 0] in DICOM LPS.
+    v_pat = np.array([0.0, 1.0, 0.0])
+    b_val = 1000.0
+    b_pat = np.array([np.zeros((3, 3)), b_val * np.outer(v_pat, v_pat)])
+    # Expected voxel-frame direction is R.T @ v_pat (before FSL x-flip).
+    expected_vox0 = r_pack0.T @ v_pat  # [sin(35), cos(35), 0]
+    expected_vox1 = r_pack1.T @ v_pat  # [0, 0, 1]
+
+    method = _Params({
+        'PVM_DwEffBval': np.array([0.0, b_val]),
+        'PVM_DwGradVec': np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+    })
+    visu_pars = _Params({
+        'VisuAcqDiffusionBMatrix': b_pat,
+        'VisuCoreTransposition': np.array([0, 0]),
+    })
+
+    class _DsStub:
+        def affine_of_package(self, idx):
+            return [aff_pack0, aff_pack1][idx]
+
+    class _ScanStub:
+        def get_dataset(self, rid):
+            return _DsStub()
+
+    class _StudyStub:
+        def get_scan(self, sid):
+            return _ScanStub()
+
+    ldr = BrukerLoader.__new__(BrukerLoader)
+    ldr._study = _StudyStub()
+    ldr.get_method = lambda sid: method
+    ldr._parameters = lambda sid, rid=None: {'visu_pars': visu_pars, 'reco': _Params({})}
+    # det(aff_pack0[:3, :3]) > 0 -> FSL negates x; det(aff_pack1_neg) < 0 -> no flip.
+    aff_pack1_neg = aff_pack1.copy()
+    aff_pack1_neg[:3, 0] *= -1.0
+    ldr.get_affine = lambda sid, rid=None: [aff_pack0, aff_pack1_neg]
+
+    bvals0, bvecs0 = ldr.get_bdata(1, 1, voxel_frame=True, pack_idx=0)
+    bvals1, bvecs1 = ldr.get_bdata(1, 1, voxel_frame=True, pack_idx=1)
+
+    assert np.allclose(bvals0, [0.0, b_val])
+    assert np.allclose(bvals1, [0.0, b_val])
+    assert np.allclose(bvecs0[:, 0], [0.0, 0.0, 0.0])
+    # Pack 0 has positive det -> x component negated relative to R_pack0.T @ v_pat.
+    expected_fsl0 = expected_vox0.copy()
+    expected_fsl0[0] *= -1.0
+    # Verify exact axis alignment (R @ B @ R.T would put +sin(35) instead of -sin(35) before flip).
+    assert abs(float(np.dot(bvecs0[:, 1], expected_fsl0))) == pytest.approx(1.0, abs=1e-6)
+    # Pack 1 uses coronal geometry and must differ from pack 0.
+    assert abs(float(np.dot(bvecs1[:, 1], expected_vox1))) == pytest.approx(1.0, abs=1e-6)
+    assert abs(float(np.dot(bvecs0[:, 1], bvecs1[:, 1]))) < 0.5
+
+    # Exercise PV5.1 PVM_DwBMat fallback with transposition and reverse slice order.
+    bmat_logical = np.array([
+        np.zeros((3, 3)),
+        b_val * np.outer([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    ])
+    method_pv5 = _Params({
+        'PVM_DwEffBval': np.array([0.0, b_val]),
+        'PVM_DwGradVec': np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+        'PVM_DwBMat': bmat_logical,
+    })
+    visu_pv5 = _Params({
+        'VisuCoreTransposition': np.array([1]),
+        'VisuCoreDiskSliceOrder': 'disk_reverse_slice_order',
+    })
+    ldr.get_method = lambda sid: method_pv5
+    ldr._parameters = lambda sid, rid=None: {'visu_pars': visu_pv5, 'reco': _Params({})}
+    ldr.get_affine = lambda sid, rid=None: np.diag([-1.0, 1.0, 1.0, 1.0])
+    _, bvecs_pv5 = ldr.get_bdata(1, 1, voxel_frame=True)
+    # Transposition swaps logical read (0) onto voxel axis 1; negative det -> no x-flip.
+    assert np.allclose(np.abs(bvecs_pv5[:, 1]), [0.0, 1.0, 0.0], atol=1e-6)
+
+    # Exercise save_bdata crop-after-tile: 9 directions x 3 cycles = 27 volumes.
+    n_dir = 9
+    method_mc = _Params({
+        'PVM_DwEffBval': np.arange(n_dir, dtype=float) * 100.0,
+        'PVM_DwGradVec': np.tile([1.0, 0.0, 0.0], (n_dir, 1)),
+        'PVM_NRepetitions': 3,
+    })
+    ldr.get_method = lambda sid: method_mc
+    ldr._parameters = lambda sid, rid=None: {'visu_pars': _Params({}), 'reco': _Params({})}
+    ldr.get_frame_groups = lambda sid, rid: [('slice', 5), ('diffusion', n_dir), ('cycle', 3)]
+
+    ldr.save_bdata(1, 'crop_hi', dir=str(tmp_path), reco_id=1, crop=(9, 27))
+    bvals_hi = np.loadtxt(tmp_path / 'crop_hi.bval')
+    bvecs_hi = np.loadtxt(tmp_path / 'crop_hi.bvec')
+    assert bvals_hi.shape == (18,)
+    assert bvecs_hi.shape == (3, 18)
+
+    ldr.save_bdata(1, 'crop_lo', dir=str(tmp_path), reco_id=1, crop=(0, 12))
+    bvals_lo = np.loadtxt(tmp_path / 'crop_lo.bval')
+    bvecs_lo = np.loadtxt(tmp_path / 'crop_lo.bvec')
+    assert bvals_lo.shape == (12,)
+    assert bvecs_lo.shape == (3, 12)
+
+
+def test_diffusion_helper_has_no_loader_import():
+    """api.helper.diffusion must not import pvraw.lib.loader."""
+    import ast
+    import inspect
+
+    from pvraw.api.helper import diffusion
+
+    tree = ast.parse(inspect.getsource(diffusion))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert 'loader' not in node.module
+        elif isinstance(node, ast.Import):
+            assert all('loader' not in alias.name for alias in node.names)
+    bvals, bvecs = diffusion.extract_bdata(_Params({
+        'PVM_DwEffBval': [0.0, 1000.0],
+        'PVM_DwGradVec': [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]],
+    }))
+    assert np.allclose(bvals, [0.0, 1000.0])
+    assert np.allclose(bvecs[:, 1], [0.6, 0.8, 0.0])
+
+
+def test_3d_multipack_axes_and_header_guards():
+    assert normalized_axes(['spatial', 'spatial', 'spatial', 'slice'], (16, 16, 16, 3)) == (
+        ['spatial', 'spatial', 'spatial', 'slice'], [16, 16, 16, 3]
+    )
+
+    nii = nib.Nifti1Image(np.zeros((8, 8, 8), dtype=np.float32), np.eye(4))
+    info = type('_Info', (), {
+        'image': {'dim': 3, 'data_type': np.float32},
+        'slicepack': {'slice_order_scheme': 'Interlaced', 'num_slices_each_pack': [8]},
+        'cycle': {'num_cycles': 1, 'time_step': None, 'scan_time': 1000.0},
+    })()
+    hdr = Header(info, nii)
+    assert int(hdr.nifti1image.header['slice_code']) == 0
+    assert float(hdr.nifti1image.header['slice_duration']) == 0.0
 
 
 def test_legacy_corrupted_jcamp_offset_and_flat_archive(tmp_path):
