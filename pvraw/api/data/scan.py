@@ -8,6 +8,7 @@ shape, dtype, scaling factors, the image itself -- goes through a `brukerapi`
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 from brukerapi.dataset import LOAD_STAGES, Dataset
@@ -119,7 +120,12 @@ class Scan(BaseAnalyzer):
             return None
         try:
             parsed = JCAMPDX(fp)
-        except Exception:
+        except Exception as error:
+            warnings.warn(
+                f'Could not read {fp} ({error}); treating {name} as unavailable.',
+                UserWarning,
+                stacklevel=2,
+            )
             parsed = None
         cache[name] = parsed
         return parsed

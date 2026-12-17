@@ -13,6 +13,8 @@ import datetime as dt
 import os
 import re
 
+import numpy as np
+
 from .subject_orient import uses_quadruped_frame
 from .utils import get_value
 
@@ -61,8 +63,9 @@ def parse_datetime(value):
     strings, PV360 ``pvtime_t`` structs ``(seconds, milliseconds, tzMinutes)``,
     and legacy Unix-epoch integers.
 
-    Naive whole-second wall-clock on purpose: ParaVision records scanner wall
-    clock with no reliable zone, so attaching one would shift the time.
+    Naive whole-second ``datetime``: string and ``pvtime_t`` struct timestamps
+    preserve scanner wall-clock time (their zone is stripped rather than
+    guessed), while legacy integer ``ACQ_abs_time`` Unix timestamps are in UTC.
     """
     if value is None or isinstance(value, bool):
         return None
@@ -101,8 +104,10 @@ def acq_time(visu_pars, acqp=None):
     On legacy PV2/3 datasets without ``visu_pars``, falls back to ``ACQ_time``
     or ``ACQ_abs_time``.
 
-    No sub-second part and no UTC offset: both are optional in the BIDS format and
-    Bruker's zone would be a guess.
+    String and ``pvtime_t`` struct timestamps carry scanner wall-clock time and
+    are emitted without a timezone suffix; a legacy integer ``ACQ_abs_time``
+    Unix epoch is in UTC and is emitted with the BIDS ``Z`` suffix so it is
+    never confused with local scanner wall-clock time.
     """
     raw = get_value(visu_pars, 'VisuAcqDate')
     if raw is None and acqp is not None:
@@ -110,7 +115,11 @@ def acq_time(visu_pars, acqp=None):
         if raw is None:
             raw = get_value(acqp, 'ACQ_abs_time')
     stamp = parse_datetime(raw)
-    return stamp.strftime('%Y-%m-%dT%H:%M:%S') if stamp else None
+    if stamp is None:
+        return None
+    is_utc_epoch = isinstance(raw, (int, np.integer)) and not isinstance(raw, bool)
+    suffix = 'Z' if is_utc_epoch else ''
+    return stamp.strftime('%Y-%m-%dT%H:%M:%S') + suffix
 
 
 def session_date(subject):

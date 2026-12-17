@@ -159,27 +159,33 @@ def _parse(target, recipe):
     return {key: _resolve(target, path) for key, path in recipe.items()}
 
 
+def _is_scan_dir(directory: zipfile.Path) -> bool:
+    """True when a numbered archive directory holds an EXPNO rather than a study wrapper."""
+    return directory.is_dir() and directory.name.isdigit() and any(
+        (directory / marker).exists() for marker in ('acqp', 'method', 'pdata')
+    )
+
+
 def _archive_root(path: Path):
     """The study directory inside an archive and its open ``ZipFile`` handle.
 
     A PvDataset archive normally wraps the study in a single top-level directory
     (a ``.PvDatasets`` export adds a sibling ``.examination`` file, and macOS
-    adds ``__MACOSX``). Archives whose ``subject``, ``acqp``, or numbered scan
-    folders sit directly at the archive root are also accepted.
+    adds ``__MACOSX``). Wrapper directories whose name is all digits (e.g. a
+    date such as ``20160718/``) are entered before checking for flat scan
+    directories, and a digit-named top-level directory is treated as a scan
+    only when it directly holds ``acqp``, ``method``, or ``pdata``. Archives
+    whose ``subject``, ``acqp``, or numbered scan folders sit directly at the
+    archive root are also accepted.
     """
     zf = zipfile.ZipFile(path)
     root = zipfile.Path(zf)
     children = [child for child in root.iterdir() if child.name != '__MACOSX']
     directories = [child for child in children if child.is_dir()]
-    if len(directories) == 1 and not any(
-        child.name in ('subject', 'acqp') or (child.is_dir() and child.name.isdigit())
-        for child in children
-    ):
+    has_root_study_files = any(child.name in ('subject', 'acqp') for child in children)
+    if len(directories) == 1 and not has_root_study_files and (directories[0] / 'subject').exists():
         return zf, directories[0]
-    if any(
-        child.name in ('subject', 'acqp') or (child.is_dir() and child.name.isdigit())
-        for child in children
-    ):
+    if has_root_study_files or any(_is_scan_dir(child) for child in directories):
         return zf, root
     if len(directories) == 1:
         return zf, directories[0]

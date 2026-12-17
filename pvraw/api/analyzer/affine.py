@@ -59,12 +59,24 @@ def _safe_float_array(value):
 
 
 def _legacy_2dseq_affines(dataset):
-    """Derive DICOM LPS 4x4 affine(s) for legacy PV2.x-3.x 2dseq without visu_pars.
+    """TEMPORARY ADR 0002 fallback: derive DICOM LPS 4x4 affine(s) for legacy
+    PV2.x-3.x 2dseq reconstructions without ``visu_pars``.
 
-    Follows FILE_FORMAT.md §§5.4, 6.9, 12, 13.3 and mirrors ``brukerapi``'s
-    ``acquisition_affines`` using ``RECO_fov`` (cm -> mm), ``RECO_size``,
-    ``RECO_transposition``, and ``acqp``/``imnd`` gradient matrices and offsets.
-    Validated against 25/25 PV5.1 spatial 2dseq reconstructions (< 1e-3 mm).
+    Upstream issue/PR: https://github.com/isi-nmr/brukerapi-python/pull/237
+    (``_legacy_2dseq_geometry``). ``brukerapi==0.5.0`` raises
+    ``UnsupportedDatasetType`` for ``affine_of_package`` when ``visu_pars`` is
+    absent. When a newer ``brukerapi`` containing #237 is installed,
+    ``AffineAnalyzer`` uses ``dataset.affine_of_package`` directly and this
+    function is not called.
+
+    Removal condition: delete this function and the fallback branch in
+    ``AffineAnalyzer.__init__`` once a ``brukerapi`` release carrying
+    isi-nmr/brukerapi-python#237 is published and the minimum ``brukerapi``
+    floor in ``pyproject.toml`` is raised to it (see ADR 0002 Addendum).
+
+    Follows FILE_FORMAT.md §§5.4, 6.9, 12, 13.3 using ``RECO_fov`` (cm -> mm),
+    ``RECO_size``, ``RECO_transposition``, and ``acqp``/``imnd`` gradient
+    matrices and offsets.
     """
     acqp = dataset.parameters.get('acqp')
     reco = dataset.parameters.get('reco')
@@ -203,6 +215,8 @@ class AffineAnalyzer(BaseAnalyzer):
         except UnsupportedDatasetType:
             if dataset.parameters.get('visu_pars') is not None:
                 raise
+            # TEMPORARY ADR 0002 fallback for brukerapi==0.5.0 until
+            # isi-nmr/brukerapi-python#237 is released and becomes the floor.
             self.affine = _legacy_2dseq_affines(dataset)
 
         self.subj_type = infoobj.orientation['subject_type'] if hasattr(infoobj, 'orientation') else None

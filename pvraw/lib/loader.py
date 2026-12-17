@@ -547,7 +547,7 @@ class BrukerLoader:
 
             with contextlib.suppress(Exception):
                 primary_vp = self._parameters(scan_id, recos[0]).get('visu_pars')
-                inherit_visu_params(visu_pars, primary_vp)
+                visu_pars = inherit_visu_params(visu_pars, primary_vp)
         # Listed last so acqp/method/visu_pars keep priority. `reco`, `configscan`,
         # `imnd`, and `d3proc` are optional parameter files (including legacy PV2/3).
         reco = parameters.get('reco')

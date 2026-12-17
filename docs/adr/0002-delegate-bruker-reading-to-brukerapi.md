@@ -314,6 +314,26 @@ and sidecar entries identical.
 `__getitem__` without `__iter__`. Do not iterate one of those. Only `JCAMPDX`
 is corrected.
 
+## Addendum, 2026-12-17: temporary legacy PV2/3 affine fallback pending `brukerapi` #237
+
+`brukerapi` 0.5.0 raises `UnsupportedDatasetType` from `affine_of_package` on
+legacy ParaVision 2.x/3.x `2dseq` reconstructions that lack `visu_pars`.
+Upstream support is implemented in
+[isi-nmr/brukerapi-python#237](https://github.com/isi-nmr/brukerapi-python/pull/237)
+(`_legacy_2dseq_geometry`), which is not yet in a released PyPI version.
+
+As a **temporary compatibility bridge** while `pyproject.toml` pins
+`brukerapi>=0.5.0`, `pvraw/api/analyzer/affine.py` keeps `_legacy_2dseq_affines`
+and invokes it *only* when `dataset.affine_of_package` raises
+`UnsupportedDatasetType` and `visu_pars` is absent. When a `brukerapi` build
+including #237 is installed, `dataset.affine_of_package` succeeds and the local
+fallback does not run.
+
+**Removal condition:** delete `_legacy_2dseq_affines` (and any legacy frame
+fallback in `pvraw`) as soon as the `brukerapi` release containing
+isi-nmr/brukerapi-python#237 is published on PyPI and `pyproject.toml` raises
+the `brukerapi` floor to that version.
+
 ## Do not re-litigate
 
 Do not reintroduce a JCAMP-DX parser, a directory/archive walker, or a

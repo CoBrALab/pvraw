@@ -46,20 +46,9 @@ def test_magnetic_field_strength_prefers_pv360_direct_field():
     assert val == pytest.approx(9.4)
 
 
-def test_table_position_and_big_small_delta():
-    tp = meta_get_value(
-        reference.COMMON_META_REF['TablePosition'],
-        _Params({'VisuCoreModalityOffset': np.array([0.0, 0.0, -45.2])}),
-        _Params({}), _Params({}),
-    )
-    assert tp == pytest.approx([0.0, 0.0, -45.2])
-
-    tp_zero = meta_get_value(
-        reference.COMMON_META_REF['TablePosition'],
-        _Params({'VisuCoreModalityOffset': np.array([0.0, 0.0, 0.0])}),
-        _Params({}), _Params({}),
-    )
-    assert tp_zero is None
+def test_table_position_unmapped_and_big_small_delta():
+    assert 'TablePosition' not in reference.COMMON_META_REF
+    assert 'TablePosition' in reference.NO_BRUKER_SOURCE
 
     big_d = meta_get_value(
         reference.COMMON_META_REF['BigDelta'], _Params({}),
@@ -146,10 +135,29 @@ def test_mt_pulse_fields_gated_on_mt_state():
     assert meta_get_value(reference.COMMON_META_REF['MTPulseBandwidth'], _Params({}), on_m, _Params({})) == pytest.approx(540.0)
     assert meta_get_value(reference.COMMON_META_REF['MTPulseShape'], _Params({}), on_m, _Params({})) == 'GAUSSIAN'
 
+    # CEST methods: omit scalar MTOffsetFrequency when 0 Hz or when a multi-value
+    # offset list is present (even if PVM_MagTransOffset carries a non-zero default).
+    cest_zero = _Params({'PVM_MagTransOnOff': 'On', 'PVM_MagTransOffset': 0.0})
+    assert meta_get_value(reference.COMMON_META_REF['MTOffsetFrequency'], _Params({}), cest_zero, _Params({})) is None
+    cest_ute = _Params({
+        'PVM_MagTransOnOff': 'On',
+        'PVM_MagTransOffset': 1500.0,
+        'Cest_Offsets': np.linspace(-3000.0, 3000.0, 62),
+    })
+    assert meta_get_value(reference.COMMON_META_REF['MTOffsetFrequency'], _Params({}), cest_ute, _Params({})) is None
+    cest_rare = _Params({
+        'PVM_MagTransOnOff': 'On',
+        'PVM_MagTransOffset': 1500.0,
+        'MT_Offsets_NoM0': np.linspace(-5000.0, 5000.0, 101),
+        'PVM_ppgFreqList1': np.linspace(-5000.0, 5000.0, 101),
+    })
+    assert meta_get_value(reference.COMMON_META_REF['MTOffsetFrequency'], _Params({}), cest_rare, _Params({})) is None
+
 
 def test_age_units_singular_year_and_legacy_acq_time():
     assert tabular.PARTICIPANT_DESCRIPTIONS['age']['Units'] == 'year'
     assert tabular.acq_time(None, acqp=_Params({'ACQ_time': '14:15:17 16 Jun 2020'})) == '2020-06-16T14:15:17'
+    assert tabular.acq_time(None, acqp=_Params({'ACQ_abs_time': 1592309717})) == '2020-06-16T12:15:17Z'
 
 
 def test_excel_col_handles_beyond_z():
@@ -184,3 +192,147 @@ def test_legacy_corrupted_jcamp_offset_and_flat_archive(tmp_path):
         assert (root / 'subject').is_file()
     finally:
         zf.close()
+
+
+def test_archive_all_digit_date_wrapper_folder(tmp_path):
+    """An archive whose wrapper directory is all digits (e.g. a date like 20160718/)
+    must descend into the wrapper rather than treating 20160718 as a scan ID."""
+    from pvraw import BrukerLoader
+
+    jcamp = '##TITLE=Parameter List\n##JCAMPDX=4.24\n##DATATYPE=Parameter Values\n'
+    # 1. Full study wrapped in an all-digit date directory with `subject`.
+    z_study = tmp_path / 'date_study.zip'
+    with zipfile.ZipFile(z_study, 'w') as zf:
+        zf.writestr('20160718/subject', jcamp + '##$SUBJECT_id=( 60 )\n<s1>\n##END=\n')
+        zf.writestr('20160718/1/acqp', jcamp + '##$ACQ_dim=2\n##END=\n')
+        zf.writestr('20160718/1/pdata/1/visu_pars', jcamp + '##$VisuCoreDim=2\n##END=\n')
+        zf.writestr('20160718/1/pdata/1/2dseq', b'\x00' * 16)
+    with BrukerLoader(str(z_study)) as ldr:
+        assert ldr.avail_reco_id == {1: [1]}
+
+    # 2. Partial export (no `subject`) wrapped in an all-digit date directory.
+    z_partial = tmp_path / 'date_partial.zip'
+    with zipfile.ZipFile(z_partial, 'w') as zf:
+        zf.writestr('20160718/1/acqp', jcamp + '##$ACQ_dim=2\n##END=\n')
+        zf.writestr('20160718/1/pdata/1/visu_pars', jcamp + '##$VisuCoreDim=2\n##END=\n')
+        zf.writestr('20160718/1/pdata/1/2dseq', b'\x00' * 16)
+    with BrukerLoader(str(z_partial)) as ldr:
+        assert ldr.avail_reco_id == {1: [1]}
+
+    # 3. Direct numbered scan folder at archive root (contains acqp/pdata directly).
+    z_flat = tmp_path / 'flat_scan.zip'
+    with zipfile.ZipFile(z_flat, 'w') as zf:
+        zf.writestr('5/acqp', jcamp + '##$ACQ_dim=2\n##END=\n')
+        zf.writestr('5/pdata/1/visu_pars', jcamp + '##$VisuCoreDim=2\n##END=\n')
+        zf.writestr('5/pdata/1/2dseq', b'\x00' * 16)
+    with BrukerLoader(str(z_flat)) as ldr:
+        assert ldr.avail_reco_id == {5: [1]}
+
+
+def test_legacy_pv2_3d_end_to_end_conversion(tmp_path):
+    """A legacy PV2/3 3D reconstruction without visu_pars converts end-to-end."""
+    from pvraw import BrukerLoader
+
+    jcamp = '##TITLE=Parameter List\n##JCAMPDX=4.24\n##DATATYPE=Parameter Values\n'
+    study = tmp_path / 'legacy_study'
+    scan_dir = study / '1'
+    pdata = scan_dir / 'pdata' / '1'
+    pdata.mkdir(parents=True)
+    (study / 'subject').write_text(
+        jcamp
+        + '##$SUBJECT_id=( 60 )\n<leg1>\n'
+        + '##$SUBJECT_entry=HeadFirst\n'
+        + '##$SUBJECT_position=Prone\n'
+        + '##END=\n'
+    )
+    (scan_dir / 'acqp').write_text(
+        jcamp
+        + '##$ACQ_dim=3\n'
+        + '##$ACQ_dim_desc=( 3 )\nSpatial Spatial Spatial\n'
+        + '##$NSLICES=1\n'
+        + '##$NI=1\n'
+        + '##$NR=1\n'
+        + '##$ACQ_fov=( 3 )\n1.6 1.6 0.8\n'
+        + '##$ACQ_grad_matrix=( 1, 3, 3 )\n1 0 0 0 1 0 0 0 1\n'
+        + '##$ACQ_read_offset=( 1 )\n0\n'
+        + '##$ACQ_phase1_offset=( 1 )\n0\n'
+        + '##$ACQ_slice_offset=( 1 )\n0\n'
+        + '##$ACQ_slice_thick=8\n'
+        + '##$ACQ_patient_pos=Head_Prone\n'
+        + '##END=\n'
+    )
+    (pdata / 'reco').write_text(
+        jcamp
+        + '##$RECO_size=( 3 )\n8 8 4\n'
+        + '##$RECO_fov=( 3 )\n1.6 1.6 0.8\n'
+        + '##$RECO_wordtype=_16BIT_SGN_INT\n'
+        + '##$RECO_byte_order=littleEndian\n'
+        + '##$RECO_transposition=( 1 )\n0\n'
+        + '##$RECO_map_slope=( 1 )\n1\n'
+        + '##$RECO_map_offset=( 1 )\n0\n'
+        + '##END=\n'
+    )
+    (pdata / 'd3proc').write_text(
+        jcamp
+        + '##$DATTYPE=ip_short\n'
+        + '##$IM_SIX=8\n'
+        + '##$IM_SIY=8\n'
+        + '##$IM_SIZ=4\n'
+        + '##$IM_SIT=1\n'
+        + '##END=\n'
+    )
+    vol = np.arange(8 * 8 * 4, dtype='<i2')
+    (pdata / '2dseq').write_bytes(vol.tobytes())
+
+    ldr = BrukerLoader(str(study))
+    assert ldr.avail_reco_id == {1: [1]}
+    nii = ldr.get_niftiobj(1, 1)
+    assert nii.shape == (8, 8, 4)
+    assert np.allclose(nii.header.get_zooms()[:3], (2.0, 2.0, 2.0))
+    assert np.asarray(nii.dataobj).sum() == vol.sum()
+
+
+def test_inherit_visu_params_preserves_cache_and_skips_per_frame_keys():
+    """inherit_visu_params must not mutate the cached visu_pars or copy per-frame arrays."""
+    from pvraw.api.analyzer.scaninfo import inherit_visu_params
+
+    class _JcampStub(dict):
+        def get_parameter(self, key):
+            val = self[key]
+            return type('_P', (), {'value': val, 'val_str': str(val), 'nested': val})()
+
+        def set_parameter(self, key, param):
+            self[key] = param.value
+
+    primary = _JcampStub({
+        'VisuManufacturer': 'Bruker',
+        'VisuAcqSequenceName': 'DtiEpi',
+        'VisuAcqDiffusionBMatrix': np.zeros((30, 3, 3)),
+        'VisuAcqCustomPerFrame': [1, 2, 3],
+        'VisuGroupDepVals': [['VisuAcqCustomPerFrame', 0]],
+    })
+    derived = _JcampStub({'VisuCoreDim': 2})
+    original_keys = set(derived.keys())
+
+    merged = inherit_visu_params(derived, primary)
+    assert set(derived.keys()) == original_keys
+    assert merged is not derived
+    assert merged['VisuManufacturer'] == 'Bruker'
+    assert merged['VisuAcqSequenceName'] == 'DtiEpi'
+    assert 'VisuAcqDiffusionBMatrix' not in merged
+    assert 'VisuAcqCustomPerFrame' not in merged
+
+
+def test_scan_get_param_file_warns_on_corrupt_file(tmp_path):
+    """Corrupt method/acqp must warn with path and error instead of returning None silently."""
+    from pvraw.api.data.scan import Scan
+
+    scan_dir = tmp_path / '1'
+    scan_dir.mkdir()
+    bad_method = scan_dir / 'method'
+    bad_method.write_bytes(b'\xff\xfe\x00invalid\x80jcamp')
+
+    scan = Scan.__new__(Scan)
+    scan.pvobj = type('_Pv', (), {'path': scan_dir})()
+    with pytest.warns(UserWarning, match=r'method'):
+        assert scan.get_param_file('method') is None

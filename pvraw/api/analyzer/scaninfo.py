@@ -8,9 +8,11 @@ pvraw's own.
 
 from __future__ import annotations
 
+from copy import copy
 from typing import TYPE_CHECKING
 
 from pvraw.api import helper
+from pvraw.lib.utils import get_value
 
 from .base import BaseAnalyzer
 
@@ -32,17 +34,71 @@ _INHERITABLE_VISU_KEYS = frozenset({
     'VisuMagneticFieldStrength',
     'VisuAcquisitionProtocol',
 })
+#: Frame-group-dependent VisuAcq* arrays tied to the primary reconstruction's
+#: frame layout (FILE_FORMAT.md §§7.4, 7.9) that must never be copied onto a
+#: derived reconstruction (ISA/DTI/ADC map) with its own frame structure.
+_NON_INHERITABLE_VISU_KEYS = frozenset({
+    'VisuAcqFrameTime',
+    'VisuAcqFrameReferenceTime',
+    'VisuAcqFrameNumbers',
+    'VisuAcqDiffusionBMatrix',
+    'VisuAcqDiffusionGradOrient',
+})
 
 
-def inherit_visu_params(visu_pars, primary_visu_pars):
-    """Copy shared acquisition/equipment/coil Visu parameters onto a derived reco."""
+def _frame_group_dep_keys(visu_pars) -> set[str]:
+    """Parameter names declared frame-group dependent in ``VisuGroupDepVals``."""
+    if visu_pars is None or 'VisuGroupDepVals' not in visu_pars:
+        return set()
+    param = visu_pars.get_parameter('VisuGroupDepVals')
+    if hasattr(param, 'nested') or hasattr(param, 'value'):
+        dep_vals = get_value(visu_pars, 'VisuGroupDepVals')
+    else:
+        dep_vals = param
+    if not isinstance(dep_vals, (list, tuple)) or not dep_vals:
+        return set()
+    rows = [dep_vals] if isinstance(dep_vals[0], str) else dep_vals
+    keys = set()
+    for row in rows:
+        if isinstance(row, (list, tuple)) and row and isinstance(row[0], str):
+            keys.add(row[0].strip('<>'))
+    return keys
+
+
+def _clone_visu_pars(visu_pars):
+    """Shallow-copy a JCAMPDX (with an independent params dict) or dict stub."""
+    if isinstance(visu_pars, dict):
+        return type(visu_pars)(visu_pars)
+    cloned = copy(visu_pars)
+    if hasattr(visu_pars, 'params') and isinstance(visu_pars.params, dict):
+        cloned.params = dict(visu_pars.params)
+    return cloned
+
+
+def inherit_visu_params(visu_pars, primary_visu_pars, *, in_place: bool = False):
+    """Copy shared acquisition/equipment/coil Visu parameters onto a derived reco.
+
+    Skips parameters that are explicitly frame-group dependent on the primary
+    reconstruction (listed in ``VisuGroupDepVals`` or known per-frame arrays in
+    ``_NON_INHERITABLE_VISU_KEYS``). Defaults to ``in_place=False`` so cached
+    ``Dataset.parameters['visu_pars']`` is never mutated; callers must use the
+    returned object.
+    """
     if visu_pars is None or primary_visu_pars is None or primary_visu_pars is visu_pars:
-        return
-    for key in primary_visu_pars:
-        if key not in visu_pars and (
-            key.startswith(_INHERITABLE_VISU_PREFIXES) or key in _INHERITABLE_VISU_KEYS
-        ):
-            visu_pars.set_parameter(key, primary_visu_pars.get_parameter(key))
+        return visu_pars
+    excluded = _NON_INHERITABLE_VISU_KEYS | _frame_group_dep_keys(primary_visu_pars)
+    keys_to_copy = [
+        key for key in primary_visu_pars
+        if key not in visu_pars
+        and key not in excluded
+        and (key.startswith(_INHERITABLE_VISU_PREFIXES) or key in _INHERITABLE_VISU_KEYS)
+    ]
+    if not keys_to_copy:
+        return visu_pars
+    target = visu_pars if in_place else _clone_visu_pars(visu_pars)
+    for key in keys_to_copy:
+        target.set_parameter(key, primary_visu_pars.get_parameter(key))
+    return target
 
 
 class ScanInfoAnalyzer(BaseAnalyzer):
@@ -80,7 +136,7 @@ class ScanInfoAnalyzer(BaseAnalyzer):
 
     def _inherit_acq_params(self):
         """Complete a derived reconstruction's parameters with shared Visu metadata."""
-        inherit_visu_params(self.visu_pars, self._primary_visu_pars)
+        self.visu_pars = inherit_visu_params(self.visu_pars, self._primary_visu_pars)
 
     def _parse_info(self):
         """Derive the values the geometry, header and BIDS layers consume."""

@@ -42,14 +42,6 @@ COMMON_META_REF = {
             ),
         },
     ],
-    # PV360 ATS / modality offset in mm (FILE_FORMAT.md 7.2). Omitted when zero.
-    'TablePosition': {
-        'O': 'VisuCoreModalityOffset',
-        'Equation': (
-            '(lambda a: a[0].tolist() if (a.shape[1] == 3 and np.any(a[0] != 0)) else None)'
-            '(np.atleast_2d(np.asarray(O, dtype=float)))'
-        ),
-    },
     # The scan-level `configscan` file is the only record of the gradient set;
     # brukerapi loads it as an optional parameter file since 0.4.5
     # (isi-nmr/brukerapi-python#190), so absence -- PV5.1 has no configscan --
@@ -280,11 +272,36 @@ COMMON_META_REF = {
         {'MT': 'PVM_MagTransOnOff', 'Equation': "MT == 'On'"},
         {'MT': 'PVM_SatTransOnOff', 'Equation': "MT == 'On'"},
     ],
+    # Omit scalar MTOffsetFrequency when 0 Hz or when a CEST method stores a
+    # multi-offset frequency list in separate method parameters (e.g.
+    # MT_Offsets_NoM0, Cest_Offsets, PVM_ppgFreqList1), where PVM_MagTransOffset
+    # holds an unused default rather than the acquired saturation offsets.
     'MTOffsetFrequency': [
-        {'ON': 'PVM_MagTransOnOff', 'V': 'PVM_MagTransOffset',
-         'Equation': "float(V) if ON == 'On' else None"},
-        {'ON': 'PVM_SatTransOnOff', 'V': ['PVM_SatTransFreqValues', 'PVM_SatTransFL'],
-         'Equation': "float(np.asarray(V, dtype=float).flat[0]) if (ON == 'On' and np.unique(np.asarray(V, dtype=float)).size == 1) else None"},
+        {
+            'ON': 'PVM_MagTransOnOff',
+            'V': 'PVM_MagTransOffset',
+            'L1': ['MT_Offsets_NoM0', 0],
+            'L2': ['Cest_Offsets', 0],
+            'L3': ['CEST_Offsets', 0],
+            'L4': ['CestArray', 0],
+            'L5': ['PVM_ppgFreqList1', 0],
+            'Equation': (
+                "float(np.asarray(V, dtype=float).flat[0]) "
+                "if (ON == 'On' and np.unique(np.asarray(V, dtype=float)).size == 1 "
+                "and float(np.asarray(V, dtype=float).flat[0]) != 0.0 "
+                "and all(np.unique(np.asarray(x, dtype=float)).size <= 1 "
+                "for x in (L1, L2, L3, L4, L5))) else None"
+            ),
+        },
+        {
+            'ON': 'PVM_SatTransOnOff',
+            'V': ['PVM_SatTransFreqValues', 'PVM_SatTransFL'],
+            'Equation': (
+                "float(np.asarray(V, dtype=float).flat[0]) "
+                "if (ON == 'On' and float(np.asarray(V, dtype=float).flat[0]) != 0.0 "
+                "and np.unique(np.asarray(V, dtype=float)).size == 1) else None"
+            ),
+        },
     ],
     'MTPulseBandwidth': [
         {'ON': 'PVM_MagTransOnOff', 'P': 'PVM_MagTransPulse1',
@@ -498,6 +515,10 @@ NO_BRUKER_SOURCE = {
                               'polarity claim we cannot support',
     'ReceiveCoilActiveElements': 'VisuCoilReceiveType is the coil geometry KIND '
                                  '(VOLUME_COIL/SURFACE_COIL), not the active element set',
+    'TablePosition': 'VisuCoreModalityOffset is an inter-modality registration offset '
+                     'with opposite Z sign to ACQ_AtsOffsets/ACQ_AtsCurrentOffset; '
+                     'Bruker ATS parameters record only a 1D cradle position along the '
+                     'rail without a confirmed 3D sign/axis convention for BIDS TablePosition',
     'NumberTransmitCoilActiveElements': 'no parameter enumerates transmit elements',
     'MatrixCoilMode': 'no DICOM 0018,9008 equivalent. PVM_EncNReceivers/PVM_EncActReceivers '
                       'describe receiver count, not the analog combination mode',
