@@ -704,12 +704,106 @@ def _reorder_kspace_axis(arr: np.ndarray, axis: int, steps) -> np.ndarray:
     return np.take(arr, order, axis=axis)
 
 
-def _spatial_ifft(arr: np.ndarray, axes: tuple[int, ...]) -> np.ndarray:
-    """Centered spatial inverse FFT from Bruker k-space to image space."""
-    return np.fft.fftshift(
-        np.fft.ifftn(np.fft.ifftshift(arr, axes=axes), axes=axes),
-        axes=axes,
-    )
+def _spatial_rotations(
+    n_spat: int,
+    *,
+    reco=None,
+    method=None,
+    acqp=None,
+    visu_pars=None,
+    is_epsi: bool = False,
+) -> tuple[float, ...]:
+    """Return per-axis fractional FOV shift ``r_i`` (default 0.5) for spatial k-space IFFT.
+
+    ParaVision aligns voxel index ``r_i * N_i`` with magnet isocenter
+    (``0.5 + offset_i / FOV_i``), placing the planned FOV center at ``N_i / 2`` as
+    encoded in ``VisuCorePosition`` (FILE_FORMAT.md §§6.7, 12).
+    """
+    rot = get_value(reco, 'RECO_rotate')
+    if rot is not None:
+        try:
+            rot_arr = np.asarray(rot, dtype=float)
+            # FILE_FORMAT.md §6.7: RECO_rotate is 2-D [direction][nRotations].
+            if rot_arr.ndim == 2 and rot_arr.shape[1] > 0:
+                vals = [float(rot_arr[i, 0]) for i in range(rot_arr.shape[0])]
+            else:
+                vals = [float(x) for x in rot_arr.reshape(-1)]
+            desc = _dim_desc_tokens(acqp, 'ACQ_dim_desc') or _dim_desc_tokens(visu_pars, 'VisuCoreDimDesc')
+            spat_vals: list[float] | None = None
+            if len(desc) == len(vals) and desc.count('spatial') == n_spat:
+                spat_vals = [vals[i] for i, tok in enumerate(desc) if tok == 'spatial']
+            elif is_epsi and len(vals) >= n_spat + 1:
+                spat_vals = [vals[0], *vals[2:1 + n_spat]]
+            elif len(vals) >= n_spat + 1:
+                spat_vals = vals[1:1 + n_spat]
+            elif len(vals) == n_spat:
+                spat_vals = vals
+            if spat_vals is not None and len(spat_vals) == n_spat and all(np.isfinite(v) for v in spat_vals):
+                return tuple(spat_vals)
+        except (TypeError, ValueError, IndexError):
+            pass
+
+    # Fallback when RECO_rotate is absent on phase-encoded CSI (e.g. direct
+    # rawdata.job0 / ser load without reco): derive 0.5 + offset / FOV for the
+    # two in-plane axes so image voxels still align with VisuCorePosition.
+    if not is_epsi:
+        fov = get_value(method, 'PVM_Fov')
+        if fov is None:
+            acq_fov = get_value(acqp, 'ACQ_fov')
+            if acq_fov is not None:
+                fov = np.asarray(acq_fov, dtype=float) * 10.0
+        if fov is not None:
+            try:
+                fov_arr = np.atleast_1d(np.asarray(fov, dtype=float)).reshape(-1)
+                off_pairs = (
+                    ('PVM_SPackArrReadOffset', 'ACQ_read_offset'),
+                    ('PVM_SPackArrPhase1Offset', 'ACQ_phase1_offset'),
+                )
+                rots = [0.5] * n_spat
+                for idx, (mkey, akey) in enumerate(off_pairs):
+                    if idx >= n_spat or idx >= fov_arr.size:
+                        break
+                    f_val = float(fov_arr[idx])
+                    if not (np.isfinite(f_val) and f_val > 0):
+                        continue
+                    off = _first_scalar(get_value(method, mkey))
+                    if off is None:
+                        off = _first_scalar(get_value(acqp, akey))
+                    if off is not None:
+                        off_f = float(off)
+                        if np.isfinite(off_f):
+                            rots[idx] = 0.5 + off_f / f_val
+                return tuple(rots)
+            except (TypeError, ValueError):
+                pass
+
+    return (0.5,) * n_spat
+
+
+def _spatial_ifft(
+    arr: np.ndarray,
+    axes: tuple[int, ...],
+    rotations: tuple[float, ...] | None = None,
+) -> np.ndarray:
+    """Spatial inverse FFT from Bruker k-space to image space aligned with ``VisuCorePosition``.
+
+    Applies the linear k-space phase ``exp(-2j * pi * k * r_i)`` along each
+    spatial axis before unshifted ``ifftn``, where ``r_i`` is ``RECO_rotate``
+    (default ``0.5``). This shifts voxel index ``r_i * N_i`` to magnet
+    isocenter and places the planned FOV center at ``N_i / 2`` (covering both
+    the half-voxel shift for odd ``N_i`` and the planned in-plane FOV offset
+    from ``RECO_rotate``).
+    """
+    rots = rotations if (rotations is not None and len(rotations) == len(axes)) else (0.5,) * len(axes)
+    work = np.fft.ifftshift(arr, axes=axes)
+    for ax, rot in zip(axes, rots):
+        n = work.shape[ax]
+        k = np.fft.ifftshift(np.arange(n, dtype=np.float64) - (n // 2))
+        phase = np.exp(-2j * np.pi * k * float(rot))
+        shape = [1] * work.ndim
+        shape[ax] = n
+        work = work * phase.reshape(shape)
+    return np.fft.ifftn(work, axes=axes)
 
 
 def _reconstruct_cartesian_kspace(
@@ -719,6 +813,9 @@ def _reconstruct_cartesian_kspace(
     *,
     is_epsi: bool = False,
     spec_axis: int = 3,
+    reco=None,
+    acqp=None,
+    visu_pars=None,
 ) -> np.ndarray:
     """Reorder k-space encoding steps and transform spatial axes to image space."""
     work = arr
@@ -764,7 +861,15 @@ def _reconstruct_cartesian_kspace(
         for ax, key in zip(spat_axes, step_keys):
             work = _reorder_kspace_axis(work, ax, get_value(method, key))
 
-    return _spatial_ifft(work, axes=spat_axes)
+    rotations = _spatial_rotations(
+        len(spat_axes),
+        reco=reco,
+        method=method,
+        acqp=acqp,
+        visu_pars=visu_pars,
+        is_epsi=is_epsi,
+    )
+    return _spatial_ifft(work, axes=spat_axes, rotations=rotations)
 
 
 def _check_mrsi_kspace_reconstructible(method, acqp, n_scan: int) -> tuple[tuple[int, ...], int]:
@@ -915,6 +1020,7 @@ def _reshape_to_nifti_mrs(
     *,
     source_path=None,
     ds_raw: np.ndarray | None = None,
+    ds=None,
 ) -> tuple[np.ndarray, list[str]]:
     """Arrange Bruker complex FID array into NIfTI-MRS ``(X, Y, Z, N_spec[, ...])``.
 
@@ -1036,23 +1142,43 @@ def _reshape_to_nifti_mrs(
                     spec_ax = matches[0]
                     is_epsi = True
 
-        # For Bruker EPSI, brukerapi's SchemaFid flips odd ky lines like EPI; use ds.raw
-        # when its element count matches (kx, n_echoes, n_shots, ky, n_ch) so odd echoes
-        # (not odd ky lines) are reversed cleanly during bipolar EPSI reconstruction.
-        if is_epsi and ds_raw is not None:
+        # TEMPORARY ADR 0002 WORKAROUND (isi-nmr/brukerapi-python#239):
+        # On brukerapi==0.5.0, SchemaFid._mirror_odd_lines reverses odd rows along
+        # k_space axis 1 (ky) instead of odd readout echoes along the EPSI echo
+        # train, corrupting ds.data on bipolar EPSI scans (spatial corr 0.5511 vs
+        # 0.9987 against 2dseq on Zenodo 4048253 expno 34). Load ds.raw ONLY inside
+        # this EPSI branch so non-EPSI fid scans avoid an extra complex128 copy and
+        # EPSI errors are not hidden by a silent fallback to ds.data.
+        # Removal condition: delete this ds.raw block and use ds.data directly once
+        # a brukerapi release containing the fix for isi-nmr/brukerapi-python#239
+        # is published on PyPI and pyproject.toml raises the brukerapi floor to
+        # that version.
+        if is_epsi:
             n_shots = max(int(_first_scalar(get_value(method, 'PVM_EpiNShots')) or 1), 1)
             n_echoes = int(_first_scalar(get_value(method, 'PVM_EpiNEchoes')) or 0)
             pmat = get_value(method, 'PVM_Matrix')
             pmat_arr = [int(x) for x in np.atleast_1d(pmat).reshape(-1)] if pmat is not None else []
             n_ch = int(arr.shape[dtypes.index('channel')]) if 'channel' in dtypes else 1
+            expected_raw_size = (
+                pmat_arr[0] * n_echoes * n_shots * pmat_arr[1] * n_ch
+                if (len(pmat_arr) == 2 and n_echoes > 0 and n_echoes * n_shots == int(spec_size))
+                else 0
+            )
+            epsi_raw = ds_raw
             if (
-                len(pmat_arr) == 2
-                and n_echoes > 0
-                and n_echoes * n_shots == int(spec_size)
-                and ds_raw.size == pmat_arr[0] * n_echoes * n_shots * pmat_arr[1] * n_ch
+                epsi_raw is None
+                and expected_raw_size > 0
+                and ds is not None
+                and ('raw' in getattr(ds, '__dict__', ()) or hasattr(type(ds), 'raw'))
             ):
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', FutureWarning)
+                    raw_val = ds.raw
+                if raw_val is not None:
+                    epsi_raw = np.asarray(raw_val, dtype=np.complex128)
+            if epsi_raw is not None and expected_raw_size > 0 and epsi_raw.size == expected_raw_size:
                 nx_e, ny_e = pmat_arr[0], pmat_arr[1]
-                raw_e = np.asarray(ds_raw, dtype=np.complex128).reshape(
+                raw_e = np.asarray(epsi_raw, dtype=np.complex128).reshape(
                     (nx_e, n_echoes, n_shots, ny_e, n_ch), order='F',
                 )
                 # Interleave shots x echoes -> (nx, ny, n_spec, n_ch)
@@ -1061,7 +1187,14 @@ def _reshape_to_nifti_mrs(
                 )
                 work = work[:, :, np.newaxis, :, :]  # (nx, ny, 1, n_spec, n_ch)
                 work = _reconstruct_cartesian_kspace(
-                    work, spat_axes=(0, 1), method=method, is_epsi=True, spec_axis=3,
+                    work,
+                    spat_axes=(0, 1),
+                    method=method,
+                    is_epsi=True,
+                    spec_axis=3,
+                    reco=reco,
+                    acqp=acqp,
+                    visu_pars=visu_pars,
                 )
                 work = _transpose_csi_spatial(work, reco, visu_pars, spatial_ndim=2, acqp=acqp)
                 if n_ch == 1:
@@ -1093,6 +1226,9 @@ def _reshape_to_nifti_mrs(
                     method=method,
                     is_epsi=is_epsi,
                     spec_axis=n_spat,
+                    reco=reco,
+                    acqp=acqp,
+                    visu_pars=visu_pars,
                 )
             work = _transpose_csi_spatial(work, reco, visu_pars, spatial_ndim=n_spat, acqp=acqp)
             if n_spat == 2:
@@ -1122,7 +1258,10 @@ def _reshape_to_nifti_mrs(
             if scattered is not None:
                 work = scattered
                 spat_axes_k = tuple(range(2, 2 + n_spat))
-                work = _spatial_ifft(work, axes=spat_axes_k)
+                rotations = _spatial_rotations(
+                    n_spat, reco=reco, method=method, acqp=acqp, visu_pars=visu_pars, is_epsi=False,
+                )
+                work = _spatial_ifft(work, axes=spat_axes_k, rotations=rotations)
             else:
                 if n_rep == 1:
                     work = arr.reshape((n_spec, n_ch, *grid_shape), order='F')
@@ -1130,7 +1269,14 @@ def _reshape_to_nifti_mrs(
                     work = arr.reshape((n_spec, n_ch, *grid_shape, n_rep), order='F')
                 spat_axes_k = tuple(range(2, 2 + n_spat))
                 work = _reconstruct_cartesian_kspace(
-                    work, spat_axes=spat_axes_k, method=method, is_epsi=False, spec_axis=0,
+                    work,
+                    spat_axes=spat_axes_k,
+                    method=method,
+                    is_epsi=False,
+                    spec_axis=0,
+                    reco=reco,
+                    acqp=acqp,
+                    visu_pars=visu_pars,
                 )
 
             # Arrange (n_spec, n_ch, X, Y[, Z][, n_rep]) -> (X, Y, Z, n_spec[, DIM_DYN][, DIM_COIL])
@@ -1173,7 +1319,14 @@ def _reshape_to_nifti_mrs(
             work = np.transpose(arr, perm)
             if is_kspace:
                 work = _reconstruct_cartesian_kspace(
-                    work, spat_axes=tuple(range(n_spat)), method=method, is_epsi=False, spec_axis=n_spat,
+                    work,
+                    spat_axes=tuple(range(n_spat)),
+                    method=method,
+                    is_epsi=False,
+                    spec_axis=n_spat,
+                    reco=reco,
+                    acqp=acqp,
+                    visu_pars=visu_pars,
                 )
             work = _transpose_csi_spatial(work, reco, visu_pars, spatial_ndim=n_spat, acqp=acqp)
             if n_spat == 2:
@@ -1190,7 +1343,14 @@ def _reshape_to_nifti_mrs(
                     work = np.transpose(work, perm)
                     if is_kspace:
                         work = _reconstruct_cartesian_kspace(
-                            work, spat_axes=tuple(range(n_spat)), method=method, is_epsi=False, spec_axis=n_spat,
+                            work,
+                            spat_axes=tuple(range(n_spat)),
+                            method=method,
+                            is_epsi=False,
+                            spec_axis=n_spat,
+                            reco=reco,
+                            acqp=acqp,
+                            visu_pars=visu_pars,
                         )
                     work = _transpose_csi_spatial(work, reco, visu_pars, spatial_ndim=n_spat, acqp=acqp)
                     if n_spat == 2:
@@ -1223,12 +1383,6 @@ def load_mrs_data(
         warnings.simplefilter('ignore', FutureWarning)
         ds = Dataset(source_path)
         raw = np.asarray(ds.data, dtype=np.complex128)
-        ds_raw = None
-        if ds.type == 'fid' and getattr(ds, 'subtype', '') != 'refscan':
-            try:
-                ds_raw = np.asarray(ds.raw, dtype=np.complex128)
-            except Exception:
-                ds_raw = None
 
     method = ds.parameters.get('method') or method
     acqp = ds.parameters.get('acqp') or acqp
@@ -1257,7 +1411,7 @@ def load_mrs_data(
     data, dim_tags = _reshape_to_nifti_mrs(
         raw, ds_type, getattr(ds, 'dim_type', None), suffix,
         method=method, acqp=acqp, reco=reco, visu_pars=visu_pars,
-        source_path=source_path, ds_raw=ds_raw,
+        source_path=source_path, ds=ds,
     )
 
     # 3. Apply complex conjugation for the NIfTI-MRS Levitt frequency convention.

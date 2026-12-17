@@ -22,6 +22,10 @@ Released versions are on [PyPI](https://pypi.org/project/pvraw/) and on the
   by modality without `Start`/`End` volume ranges in `bids_helper` datasheets. Legacy
   datasheets with `Start`/`End` on `fmap` rows continue to convert (the crop is ignored with
   a warning) (#146).
+- **MRS (channel-combined CSI):** With `brukerapi` releases carrying
+  `isi-nmr/brukerapi-python#238`, channel-combined pre-PV360 3.0 CSI `fid` scans (paired
+  with a sibling `rawdata.job0`) are exported directly as 4-D `(X, Y, Z, N_spec)` NIfTI-MRS
+  without a second spatial FFT, changing their output from 5-D (`DIM_COIL`) to 4-D (#150).
 
 ### Added
 
