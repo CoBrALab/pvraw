@@ -1,15 +1,15 @@
 """BIDS-MRS and NIfTI-MRS conversion for Bruker spectroscopy scans.
 
 Handles ParaVision 5.1 through PV360 spectroscopy datasets across all
-supported Bruker binary sources (FILE_FORMAT.md §§3.5, 4.2, 5.3, 7.12):
+supported Bruker binary sources (FILE_FORMAT.md §§3.1–3.5, 4.2, 5.3, 7.12, 10.2, 12):
 
 1. PV360 3.0+ processed FIDs: ``pdata/<n>/fid_proc.64`` (plus optional water
    reference ``pdata/<n>/fid_refscan.64`` -> BIDS ``_mrsref``).
 2. PV360 3.0+ TopSpin exports: ``pv2tsdata/<n>/ser`` or ``fid``.
-3. Pre-PV360 standard spectroscopy: ``fid`` or ``ser`` (plus ``fid.refscan``,
-   which requires a ``brukerapi`` release carrying isi-nmr/brukerapi-python#236;
-   on ``brukerapi==0.5.0``, ``find_mrs_sources`` emits a warning when an
-   existing ``fid.refscan`` cannot be read).
+3. Pre-PV360 3.0 spectroscopy (PV5.1–PV7 and PV360 1.0–2.x): ``fid`` or ``ser``
+   (plus ``fid.refscan``, which requires a ``brukerapi`` release carrying
+   isi-nmr/brukerapi-python#236; on ``brukerapi==0.5.0``, ``find_mrs_sources``
+   emits a warning when an existing ``fid.refscan`` cannot be read).
 4. PV360 raw acquisition fallback: ``rawdata.job0``.
 
 All binary reading and JCAMP-DX parsing are delegated to ``brukerapi``
@@ -213,7 +213,7 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
     Priority order:
     1. ``pdata/<n>/fid_proc.64`` (PV360 3.0+ processed complex FIDs)
     2. ``pv2tsdata/<n>/ser`` or ``pv2tsdata/<n>/fid`` (PV360 TopSpin export)
-    3. ``fid`` or ``ser`` in the scan root (pre-PV360 spectroscopy)
+    3. ``fid`` or ``ser`` in the scan root (pre-PV360 3.0 spectroscopy)
     4. ``rawdata.job0`` in the scan root (uncombined raw acquisition fallback)
 
     Reference scan priority: ``pdata/<n>/fid_refscan.64``, then ``fid.refscan``.
@@ -282,7 +282,7 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
             if result['primary'] is not None:
                 break
 
-    # 3. Pre-PV360 scan-level fid / ser
+    # 3. Pre-PV360 3.0 scan-level fid / ser
     if result['primary'] is None:
         for name in ('fid', 'ser'):
             fp = scan_path / name
@@ -648,10 +648,10 @@ def _is_spatial_kspace(
     - ``fid_proc.64`` / ``fid_refscan.64`` and ``pv2tsdata/<n>/ser`` are always
       already spatially reconstructed.
     - ``rawdata.job0`` is always raw spatial k-space.
-    - Pre-PV360 ``fid`` for CSI is already spatially reconstructed when paired
-      with a sibling ``rawdata.job0`` (PV6/PV7 job-based CSI predecessor of
-      ``fid_proc.64``), and is spatial k-space when no ``rawdata.job0`` exists
-      (PV5.1 CSI, PV6/PV7 EPSI).
+    - Pre-PV360 3.0 ``fid`` for CSI is already spatially reconstructed when paired
+      with a sibling ``rawdata.job0`` (PV6/PV7 and PV360 1.0–2.x job-based CSI
+      predecessor of ``fid_proc.64``), and is spatial k-space when no
+      ``rawdata.job0`` exists (PV5.1 CSI, PV6/PV7 EPSI).
     - Scan-root ``ser`` follows ``RECO_ft_mode`` on its spatial axes.
     """
     if ds_type in ('fid_proc', 'fid_refscan'):
