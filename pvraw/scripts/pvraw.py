@@ -381,6 +381,17 @@ def main():
                             _src = dset.get_mrs_sources(scan_id)
                             if _src['primary'] is not None:
                                 mrs_entries.append((_src['reco_id'] or (recos[0] if recos else 1), _src))
+                            else:
+                                probe_errors = _src.get('probe_errors') or []
+                                reason = (
+                                    '; '.join(f'{name}: {err}' for name, err in probe_errors)
+                                    if probe_errors else 'no MRS binary file found'
+                                )
+                                warnings.warn(
+                                    f'ScanID:[{scan_id}] is an MRS scan with no loadable source '
+                                    f'({reason}); skipping.',
+                                    UserWarning,
+                                )
                         for _rid, _src in mrs_entries:
                             vp = dset.get_visu_pars(scan_id, _rid) if _rid in recos else None
                             suffix = _mrs.classify_mrs(method_obj, acqp_obj, vp, is_ref=False)

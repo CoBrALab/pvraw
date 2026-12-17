@@ -6,7 +6,10 @@ supported Bruker binary sources (FILE_FORMAT.md §§3.5, 4.2, 5.3, 7.12):
 1. PV360 3.0+ processed FIDs: ``pdata/<n>/fid_proc.64`` (plus optional water
    reference ``pdata/<n>/fid_refscan.64`` -> BIDS ``_mrsref``).
 2. PV360 3.0+ TopSpin exports: ``pv2tsdata/<n>/ser`` or ``fid``.
-3. Pre-PV360 standard spectroscopy: ``fid`` or ``ser`` (plus ``fid.refscan``).
+3. Pre-PV360 standard spectroscopy: ``fid`` or ``ser`` (plus ``fid.refscan``,
+   which requires a ``brukerapi`` release carrying isi-nmr/brukerapi-python#236;
+   on ``brukerapi==0.5.0``, ``find_mrs_sources`` emits a warning when an
+   existing ``fid.refscan`` cannot be read).
 4. PV360 raw acquisition fallback: ``rawdata.job0``.
 
 All binary reading and JCAMP-DX parsing are delegated to ``brukerapi``
@@ -38,6 +41,10 @@ NIFTI_MRS_INTENT_NAME = b'mrs_v0_9'
 
 #: NIfTI header extension code reserved for NIfTI-MRS JSON metadata.
 NIFTI_MRS_ECODE = 44
+
+#: Default spatial voxel extent (mm) for unlocalised or unknown-geometry MRS
+#: dimensions per the NIfTI-MRS v0.9 specification (10 m = 10000 mm).
+UNLOCALIZED_VOXEL_MM = 10000.0
 
 #: Gyromagnetic ratios (MHz/T) used to derive MagneticFieldStrength from
 #: SpectrometerFrequency when VisuMagneticFieldStrength is absent.
@@ -109,6 +116,18 @@ def _positive_float(value) -> float | None:
     return f if np.isfinite(f) and f > 0 else None
 
 
+def _has_voxel_geometry(method=None, visu_pars=None) -> bool:
+    """True when an SVS scan records explicit localization voxel geometry."""
+    return any(
+        get_value(params, key) is not None
+        for params, key in (
+            (method, 'PVM_VoxArrSize'),
+            (method, 'PVM_VoxelGeoCub'),
+            (visu_pars, 'VisuMrsLocalization'),
+        )
+    )
+
+
 def is_mrs_scan(method=None, acqp=None, visu_pars=None) -> bool:
     """Return True when parameter files declare an MR spectroscopy scan.
 
@@ -116,9 +135,15 @@ def is_mrs_scan(method=None, acqp=None, visu_pars=None) -> bool:
     ``Spectroscopic`` entry in ``ACQ_dim_desc`` or ``spectroscopic`` in
     ``VisuCoreDimDesc`` (or PV360 ``VisuMrsResonantNuclei``), falling back to
     well-known spectroscopy method names when dimension descriptors are absent.
+    Non-spectroscopy user methods such as ``User:bruker_pulseq`` inherit
+    ParaVision's ``MRS_ACQ_SINGLE_VOXEL`` boilerplate without any voxel
+    geometry and are excluded here.
     """
     method_name = get_value(method, 'Method') or get_value(acqp, 'ACQ_method')
     if method_name and _MRS_EXCLUDE_RE.search(str(method_name)):
+        return False
+    acq_type = str(get_value(visu_pars, 'VisuMrsAcquisitionType') or '').strip().upper()
+    if 'SINGLE_VOXEL' in acq_type and not _has_voxel_geometry(method, visu_pars):
         return False
     if 'spectroscopic' in _dim_desc_tokens(visu_pars, 'VisuCoreDimDesc'):
         return True
@@ -129,18 +154,29 @@ def is_mrs_scan(method=None, acqp=None, visu_pars=None) -> bool:
     return bool(method_name and _MRS_METHOD_RE.search(str(method_name)))
 
 
-def _probe_loadable(path) -> bool:
-    """True when ``path`` exists and ``brukerapi.Dataset`` can read its data."""
+def _probe_loadable_with_reason(path) -> tuple[bool, str | None]:
+    """Return ``(ok, error_reason)`` for probing ``path`` with ``brukerapi.Dataset``.
+
+    ``error_reason`` is ``None`` both when the file loads cleanly and when the
+    file simply does not exist; it is a string only when an existing file
+    cannot be read by ``brukerapi``.
+    """
     if path is None or not path.exists() or not path.is_file():
-        return False
+        return False, None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', FutureWarning)
             ds = Dataset(path)
             _ = ds.data.shape
-        return True
-    except Exception:
-        return False
+        return True, None
+    except Exception as exc:
+        return False, f'{type(exc).__name__}: {exc}'
+
+
+def _probe_loadable(path) -> bool:
+    """True when ``path`` exists and ``brukerapi.Dataset`` can read its data."""
+    ok, _ = _probe_loadable_with_reason(path)
+    return ok
 
 
 def _numbered_subdirs(parent) -> list[tuple[int, Any]]:
@@ -169,9 +205,16 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
         'reference': None,
         'reco_id': reco_id,
         'source_type': None,
+        'probe_errors': [],
     }
     if scan_path is None or not scan_path.exists():
         return result
+
+    def _try_probe(fp) -> bool:
+        ok, err = _probe_loadable_with_reason(fp)
+        if not ok and err is not None:
+            result['probe_errors'].append((getattr(fp, 'name', str(fp)), err))
+        return ok
 
     pdata = scan_path / 'pdata'
     proc_dirs = _numbered_subdirs(pdata)
@@ -187,13 +230,21 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
     # 1. PV360 pdata/<n>/fid_proc.64
     for rid, pdir in selected:
         fp = pdir / 'fid_proc.64'
-        if _probe_loadable(fp):
+        if _try_probe(fp):
             result['primary'] = fp
             result['reco_id'] = rid
             result['source_type'] = 'fid_proc'
             ref_cand = pdir / 'fid_refscan.64'
-            if _probe_loadable(ref_cand):
+            ref_ok, ref_err = _probe_loadable_with_reason(ref_cand)
+            if ref_ok:
                 result['reference'] = ref_cand
+            elif ref_err is not None:
+                warnings.warn(
+                    f'MRS reference scan {ref_cand} exists but could not be read '
+                    f'({ref_err}); omitting _mrsref.',
+                    UserWarning,
+                    stacklevel=2,
+                )
             break
 
     # 2. PV360 pv2tsdata/<n>/ser or fid
@@ -205,7 +256,7 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
         for rid, tdir in ts_dirs:
             for name in ('ser', 'fid'):
                 fp = tdir / name
-                if _probe_loadable(fp):
+                if _try_probe(fp):
                     result['primary'] = fp
                     result['reco_id'] = reco_id or rid
                     result['source_type'] = f'pv2tsdata_{name}'
@@ -217,7 +268,7 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
     if result['primary'] is None:
         for name in ('fid', 'ser'):
             fp = scan_path / name
-            if _probe_loadable(fp):
+            if _try_probe(fp):
                 result['primary'] = fp
                 result['reco_id'] = reco_id or (proc_dirs[0][0] if proc_dirs else 1)
                 result['source_type'] = name
@@ -226,7 +277,7 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
     # 4. PV360 rawdata.job0 fallback
     if result['primary'] is None:
         fp = scan_path / 'rawdata.job0'
-        if _probe_loadable(fp):
+        if _try_probe(fp):
             result['primary'] = fp
             result['reco_id'] = reco_id or (proc_dirs[0][0] if proc_dirs else 1)
             result['source_type'] = 'rawdata'
@@ -235,13 +286,30 @@ def find_mrs_sources(scan_path, reco_id: int | None = None) -> dict[str, Any]:
     if result['primary'] is not None and result['reference'] is None:
         for _, pdir in selected:
             ref_cand = pdir / 'fid_refscan.64'
-            if _probe_loadable(ref_cand):
+            ref_ok, ref_err = _probe_loadable_with_reason(ref_cand)
+            if ref_ok:
                 result['reference'] = ref_cand
                 break
+            if ref_err is not None:
+                warnings.warn(
+                    f'MRS reference scan {ref_cand} exists but could not be read '
+                    f'({ref_err}); omitting _mrsref.',
+                    UserWarning,
+                    stacklevel=2,
+                )
         if result['reference'] is None:
             ref_legacy = scan_path / 'fid.refscan'
-            if _probe_loadable(ref_legacy):
+            ref_ok, ref_err = _probe_loadable_with_reason(ref_legacy)
+            if ref_ok:
                 result['reference'] = ref_legacy
+            elif ref_err is not None:
+                warnings.warn(
+                    f'MRS reference scan {ref_legacy} exists but could not be read '
+                    f'by the installed brukerapi ({ref_err}); fid.refscan support '
+                    'requires isi-nmr/brukerapi-python#236. Omitting _mrsref.',
+                    UserWarning,
+                    stacklevel=2,
+                )
 
     return result
 
@@ -254,7 +322,7 @@ def classify_mrs(method=None, acqp=None, visu_pars=None, *, is_ref: bool = False
     acq_type = get_value(visu_pars, 'VisuMrsAcquisitionType')
     if acq_type is not None:
         token = str(acq_type).strip().upper()
-        if 'SINGLE_VOXEL' in token:
+        if 'SINGLE_VOXEL' in token and _has_voxel_geometry(method, visu_pars):
             return 'svs'
         if 'IMAGING' in token or 'CSI' in token or 'EPSI' in token:
             return 'mrsi'
@@ -273,13 +341,13 @@ def classify_mrs(method=None, acqp=None, visu_pars=None, *, is_ref: bool = False
         return 'unloc'
     if _SVS_METHOD_RE.search(method_name):
         return 'svs'
-    if get_value(visu_pars, 'VisuMrsLocalization') is not None or get_value(method, 'PVM_VoxArrSize') is not None:
+    if _has_voxel_geometry(method, visu_pars):
         return 'svs'
     return 'unloc'
 
 
 def nucleus_label(method=None, acqp=None, visu_pars=None) -> str:
-    """Extract a clean BIDS-safe nucleus string (e.g. ``'1H'``, ``'2H'``, ``'13C'``)."""
+    """Extract an uppercase NIfTI-MRS/BIDS nucleus string (e.g. ``'1H'``, ``'23NA'``, ``'129XE'``)."""
     for params, key in (
         (visu_pars, 'VisuMrsResonantNuclei'),
         (method, 'PVM_Nucleus1'),
@@ -292,7 +360,7 @@ def nucleus_label(method=None, acqp=None, visu_pars=None) -> str:
             continue
         cleaned = re.sub(r'[^0-9A-Za-z]', '', str(val).strip())
         if cleaned and cleaned.lower() not in ('off', 'none', 'unknown'):
-            return cleaned
+            return cleaned.upper()
     return '1H'
 
 
@@ -623,8 +691,16 @@ def load_mrs_data(
     return data.astype(np.complex64), dim_tags, ds
 
 
-def _mrsi_affine_lps(spatial_shape, method, visu_pars) -> tuple[np.ndarray, list[float]]:
-    """Build 4x4 DICOM LPS affine and ``[dx, dy, dz]`` (mm) for MRSI/CSI."""
+def _unlocalized_geometry() -> tuple[np.ndarray, list[float]]:
+    """NIfTI-MRS v0.9 default geometry (10 m = 10000 mm voxel) for unlocalised/unknown scans."""
+    return (
+        np.diag([UNLOCALIZED_VOXEL_MM, UNLOCALIZED_VOXEL_MM, UNLOCALIZED_VOXEL_MM, 1.0]),
+        [UNLOCALIZED_VOXEL_MM, UNLOCALIZED_VOXEL_MM, UNLOCALIZED_VOXEL_MM],
+    )
+
+
+def _mrsi_affine_lps(spatial_shape, method, visu_pars) -> tuple[np.ndarray, list[float], bool]:
+    """Build 4x4 DICOM LPS affine, ``[dx, dy, dz]`` (mm), and ``known`` flag for MRSI/CSI."""
     nx, ny, nz = (int(spatial_shape[0]), int(spatial_shape[1]), int(spatial_shape[2]))
 
     # Preferred: VisuCoreOrientation / VisuCorePosition / VisuCoreExtent from visu_pars.
@@ -653,7 +729,7 @@ def _mrsi_affine_lps(spatial_shape, method, visu_pars) -> tuple[np.ndarray, list
             aff = np.eye(4)
             aff[:3, :3] = np.column_stack([R[:, 0] * dx, R[:, 1] * dy, R[:, 2] * dz])
             aff[:3, 3] = origin
-            return aff, [dx, dy, dz]
+            return aff, [dx, dy, dz], True
 
     # Fallback: method PVM_SPackArr* / PVM_Fov / PVM_SliceThick (e.g. visu_pars-less PV5.1 ser).
     fov = get_value(method, 'PVM_Fov')
@@ -678,13 +754,14 @@ def _mrsi_affine_lps(spatial_shape, method, visu_pars) -> tuple[np.ndarray, list
         aff = np.eye(4)
         aff[:3, :3] = np.column_stack([-read * dx, -phase * dy, normal * dz])
         aff[:3, 3] = origin
-        return aff, [dx, dy, dz]
+        return aff, [dx, dy, dz], True
 
-    return np.eye(4), [1.0, 1.0, 1.0]
+    aff, vox = _unlocalized_geometry()
+    return aff, vox, False
 
 
-def _svs_affine_lps(method, visu_pars) -> tuple[np.ndarray, list[float]]:
-    """Build 4x4 DICOM LPS affine and ``[dx, dy, dz]`` (mm) for SVS."""
+def _svs_affine_lps(method, visu_pars) -> tuple[np.ndarray, list[float], bool]:
+    """Build 4x4 DICOM LPS affine, ``[dx, dy, dz]`` (mm), and ``known`` flag for SVS."""
     # Preferred: PV360 VisuMrsLocalization (3 orthogonal slabs already in DICOM LPS).
     vml = get_value(visu_pars, 'VisuMrsLocalization')
     if vml is not None and len(vml) >= 3:
@@ -699,7 +776,7 @@ def _svs_affine_lps(method, visu_pars) -> tuple[np.ndarray, list[float]]:
                 aff = np.eye(4)
                 aff[:3, :3] = R @ np.diag(sizes)
                 aff[:3, 3] = center
-                return aff, sizes
+                return aff, sizes, True
         except (TypeError, ValueError, IndexError):
             pass
 
@@ -722,9 +799,44 @@ def _svs_affine_lps(method, visu_pars) -> tuple[np.ndarray, list[float]]:
             aff = np.eye(4)
             aff[:3, :3] = R @ np.diag(sizes)
             aff[:3, 3] = center
-            return aff, sizes
+            return aff, sizes, True
 
-    return np.eye(4), [1.0, 1.0, 1.0]
+    aff, vox = _unlocalized_geometry()
+    return aff, vox, False
+
+
+def _mrs_affine_with_known(
+    suffix: str,
+    spatial_shape: tuple[int, int, int],
+    method=None,
+    acqp=None,
+    visu_pars=None,
+    *,
+    subj_type: str | None = None,
+    subj_position: str | None = None,
+    actual_pose: str | None = None,
+) -> tuple[np.ndarray, list[float], bool]:
+    """Compute ``(affine_ras, voxel_size_mm, has_geometry)`` for an MRS scan."""
+    if suffix == 'mrsi':
+        aff_lps, vox, known = _mrsi_affine_lps(spatial_shape, method, visu_pars)
+    elif suffix == 'unloc':
+        aff_lps, vox = _unlocalized_geometry()
+        known = False
+    else:
+        # svs or mrsref (which shares the parent scan's voxel geometry)
+        aff_lps, vox, known = _svs_affine_lps(method, visu_pars)
+
+    if not known:
+        return aff_lps, vox, False
+
+    decl_pos = (
+        subj_position
+        or get_value(visu_pars, 'VisuSubjectPosition')
+        or get_value(acqp, 'ACQ_patient_pos')
+    )
+    decl_type = subj_type or get_value(visu_pars, 'VisuSubjectType')
+    aff_ras = AffineAnalyzer._correct_orientation(aff_lps, decl_pos, decl_type, actual_pose)
+    return aff_ras, vox, True
 
 
 def build_mrs_affine(
@@ -739,21 +851,16 @@ def build_mrs_affine(
     actual_pose: str | None = None,
 ) -> tuple[np.ndarray, list[float]]:
     """Compute the NIfTI RAS 4x4 affine and voxel size (mm) for an MRS scan."""
-    if suffix == 'mrsi':
-        aff_lps, vox = _mrsi_affine_lps(spatial_shape, method, visu_pars)
-    elif suffix == 'unloc':
-        aff_lps, vox = np.eye(4), [1.0, 1.0, 1.0]
-    else:
-        # svs or mrsref (which shares the parent scan's voxel geometry)
-        aff_lps, vox = _svs_affine_lps(method, visu_pars)
-
-    decl_pos = (
-        subj_position
-        or get_value(visu_pars, 'VisuSubjectPosition')
-        or get_value(acqp, 'ACQ_patient_pos')
+    aff_ras, vox, _ = _mrs_affine_with_known(
+        suffix,
+        spatial_shape,
+        method=method,
+        acqp=acqp,
+        visu_pars=visu_pars,
+        subj_type=subj_type,
+        subj_position=subj_position,
+        actual_pose=actual_pose,
     )
-    decl_type = subj_type or get_value(visu_pars, 'VisuSubjectType')
-    aff_ras = AffineAnalyzer._correct_orientation(aff_lps, decl_pos, decl_type, actual_pose)
     return aff_ras, vox
 
 
@@ -938,15 +1045,27 @@ def build_mrs_metadata(
         parent_suffix = classify_mrs(method, acqp, visu_pars, is_ref=False)
         sidecar['ScanningSequence'] = scan_seq_map.get(parent_suffix, 'SVS')
 
-    if suffix != 'unloc' and len(voxel_size_mm) == 3 and all(v > 0 for v in voxel_size_mm):
+    if (suffix != 'unloc'
+            and len(voxel_size_mm) == 3
+            and all(v > 0 for v in voxel_size_mm)
+            and not all(v == UNLOCALIZED_VOXEL_MM for v in voxel_size_mm)):
         sidecar['AcquisitionVoxelSize'] = [float(v) for v in voxel_size_mm]
 
-    # NumberOfTransients (recommended for svs and unloc)
+    # NumberOfTransients (recommended for svs and unloc): total single applications
+    # of the pulse sequence (averages * stored repetitions).
     if suffix in ('svs', 'unloc', 'mrsref'):
         if is_ref:
             n_tr = _first_scalar(get_value(method, 'PVM_RefScanNA')) or 1
         else:
-            n_tr = _first_scalar(get_value(method, 'PVM_NAverages')) or _first_scalar(get_value(acqp, 'NA'))
+            na = _first_scalar(get_value(method, 'PVM_NAverages')) or _first_scalar(get_value(acqp, 'NA'))
+            nr = _first_scalar(get_value(method, 'PVM_NRepetitions')) or _first_scalar(get_value(acqp, 'NR')) or 1
+            if na is not None:
+                try:
+                    n_tr = int(na) * max(int(nr), 1)
+                except (TypeError, ValueError):
+                    n_tr = None
+            else:
+                n_tr = None
         if n_tr is not None:
             try:
                 n_int = int(n_tr)
@@ -973,11 +1092,13 @@ def build_mrs_metadata(
     if ovs_on is not None:
         sidecar['OuterVolumeSuppression'] = (str(ovs_on).strip() == 'On')
 
-    # Chemical shift reference / offset
+    # Chemical shift reference / offset (synchronized with NIfTI-MRS SpecFreqChemShift)
     cs_ref = _first_scalar(get_value(visu_pars, 'VisuMrsChemicalShiftReference'))
     if cs_ref is not None:
         try:
-            sidecar['ChemicalShiftReference'] = float(cs_ref)
+            cs_ref_f = float(cs_ref)
+            sidecar['ChemicalShiftReference'] = cs_ref_f
+            ext['SpecFreqChemShift'] = cs_ref_f
         except (TypeError, ValueError):
             pass
     cs_off = _first_scalar(get_value(method, 'PVM_SpecOffsetppm'))
@@ -1037,7 +1158,7 @@ def build_nifti_mrs(
     if suffix is None:
         suffix = classify_mrs(method, acqp, visu_pars, is_ref=is_ref)
 
-    affine, vox = build_mrs_affine(
+    affine, vox, has_geometry = _mrs_affine_with_known(
         suffix,
         (data.shape[0], data.shape[1], data.shape[2]),
         method=method,
@@ -1068,8 +1189,9 @@ def build_nifti_mrs(
     img.header.set_xyzt_units('mm', 'sec')
     zooms = [float(vox[0]), float(vox[1]), float(vox[2]), float(dwell_s)] + [1.0] * (data.ndim - 4)
     img.header.set_zooms(tuple(zooms))
-    img.set_sform(affine, code=1)
-    img.set_qform(affine, code=1)
+    xform_code = 1 if has_geometry else 0
+    img.set_sform(affine, code=xform_code)
+    img.set_qform(affine, code=xform_code)
 
     ext_bytes = json.dumps(ext, sort_keys=True).encode('utf-8')
     img.header.extensions.append(nib.nifti1.Nifti1Extension(NIFTI_MRS_ECODE, ext_bytes))

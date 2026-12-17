@@ -28,6 +28,8 @@ Released versions are on [PyPI](https://pypi.org/project/pvraw/) and on the
 - Support for BIDS 1.11.2 DTI derived maps (`FA`, `ADC`, `S0map`, `trace`), `T2starmap`
   from MGE ISA reconstructions, `FG_COMPLEX` real/imag splitting (`part-real`/`part-imag`),
   paired FAIR/CASL ASL export, PET/CT non-MRI guard, and BIDS URI `IntendedFor` links (#146).
+- Support for BIDS-MRS 1.11.2 and NIfTI-MRS v0.9 export (`svs`, `mrsi`, `unloc`, `mrsref`)
+  across `fid_proc.64`, `pv2tsdata`, `fid`/`ser`, and `rawdata.job0` sources (#147).
 
 ### Fixed
 
