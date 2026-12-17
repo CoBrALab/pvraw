@@ -350,7 +350,16 @@ class BrukerLoader:
         self._override_position = position_string
 
     def close(self):
-        self._study = None
+        if self._study is not None:
+            self._study.close()
+            self._study = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
     def get_affine(self, scan_id, reco_id):
         # Delegate to the single affine implementation (AffineAnalyzer via the
@@ -387,11 +396,17 @@ class BrukerLoader:
 
     def get_method(self, scan_id):
         """The scan's ``method`` file, or None when the export has none."""
-        return self._parameters(scan_id).get('method')
+        try:
+            return self._parameters(scan_id).get('method')
+        except KeyError:
+            return self._study.get_scan(scan_id).get_param_file('method')
 
     def get_acqp(self, scan_id):
         """The scan's ``acqp`` file, or None when the export has none."""
-        return self._parameters(scan_id).get('acqp')
+        try:
+            return self._parameters(scan_id).get('acqp')
+        except KeyError:
+            return self._study.get_scan(scan_id).get_param_file('acqp')
 
     def _parameters(self, scan_id, reco_id=None):
         scanobj = self._study.get_scan(scan_id)
@@ -518,17 +533,27 @@ class BrukerLoader:
 
     # BIDS JSON
     def _parse_json(self, scan_id, reco_id, metadata=None):
+        from pvraw.api.analyzer.scaninfo import inherit_visu_params
+
         parameters = self._parameters(scan_id, reco_id)
-        acqp = parameters['acqp']
-        method = parameters['method']
-        visu_pars = parameters['visu_pars']
-        # Listed last so acqp/method/visu_pars keep priority. `reco` is the
-        # reconstruction-side parameter file (pdata/N/reco); it is the only place
-        # `RecoCombineMode` lives. `configscan` is the scan-level configuration,
-        # the only place `CONFIG_SCAN_gradient_system` lives. brukerapi loads
-        # both as optional files, so either can be absent for some exports.
+        acqp = parameters.get('acqp')
+        method = parameters.get('method')
+        visu_pars = parameters.get('visu_pars')
+        # Inherit shared acquisition/equipment/coil Visu parameters onto derived
+        # recos (e.g. ISA/DTI maps) even if ScanInfoAnalyzer has not run yet.
+        recos = self.avail_reco_id.get(scan_id, [])
+        if visu_pars is not None and recos and reco_id is not None and reco_id != recos[0]:
+            import contextlib
+
+            with contextlib.suppress(Exception):
+                primary_vp = self._parameters(scan_id, recos[0]).get('visu_pars')
+                visu_pars = inherit_visu_params(visu_pars, primary_vp)
+        # Listed last so acqp/method/visu_pars keep priority. `reco`, `configscan`,
+        # `imnd`, and `d3proc` are optional parameter files (including legacy PV2/3).
         reco = parameters.get('reco')
         configscan = parameters.get('configscan')
+        imnd = parameters.get('imnd')
+        d3proc = parameters.get('d3proc')
 
         json_obj = {}
         # Resolves the phase-encode AXIS. It is emitted as `PhaseEncodingAxis`, a
@@ -539,7 +564,7 @@ class BrukerLoader:
         if metadata is None:
             metadata = COMMON_META_REF.copy()
         for k, v in metadata.items():
-            val = meta_get_value(v, acqp, method, visu_pars, reco, configscan)
+            val = meta_get_value(v, acqp, method, visu_pars, reco, configscan, imnd, d3proc)
             if k == 'PhaseEncodingAxis' and val is not None:
                 # Convert the encoding direction meta data into BIDS format
                 # (SliceEncodingDirection is resolved directly to 'k'/None by its
@@ -694,13 +719,17 @@ class BrukerLoader:
         if visu_pars is not None:
             if isinstance(raw, str) and 'T' not in raw:
                 start = tabular.parse_datetime(get_value(visu_pars, 'VisuAcqDate'))
-                end = start + dt.timedelta(milliseconds=float(get_value(visu_pars, 'VisuAcqScanTime')))
+                scan_ms = get_value(visu_pars, 'VisuAcqScanTime')
+                if start is not None and scan_ms is not None:
+                    end = start + dt.timedelta(milliseconds=float(scan_ms))
+                    result['scan_time'] = end.time()
             else:
                 created = get_value(visu_pars, 'VisuCreationDate')
                 if isinstance(created, (list, tuple, np.ndarray)):
                     created = created[0] if len(created) else None
                 end = tabular.parse_datetime(created)
-            result['scan_time'] = end.time()
+                if end is not None:
+                    result['scan_time'] = end.time()
         return result
 
     # printing functions / help documents
@@ -798,9 +827,10 @@ class BrukerLoader:
             except Exception:
                 version = None
             if version is not None:
+                acqp = dataset.parameters.get('acqp')
                 facts = {'pv_version': version,
-                         'institution': get_value(visu_pars, 'VisuInstitution'),
-                         'station': get_value(visu_pars, 'VisuStation'),
+                         'institution': get_value(visu_pars, 'VisuInstitution') or get_value(acqp, 'ACQ_institution'),
+                         'station': get_value(visu_pars, 'VisuStation') or get_value(acqp, 'INSTRUM'),
                          'subject_id': dataset.get('subj_id'),
                          'study_name': dataset.get('study_id'),
                          'study_nr': dataset.get('study_nr'),
@@ -846,13 +876,13 @@ class BrukerLoader:
         """The fields derived from the assembled image rather than the recipe."""
         from . import bids  # deferred: importing bids loads the BIDS schema
 
+        dataset = self._study.get_scan(scan_id).get_dataset(reco_id)
         visu_pars = self._get_visu_pars(scan_id, reco_id)
         groups = self.get_frame_groups(scan_id, reco_id)
-        _, dim_class = self._get_dim_info(visu_pars)
+        _, dim_class = self._get_dim_info(visu_pars, dataset=dataset)
         entry['dim_class'] = dim_class
         spatial = dim_class == 'spatial_only'
-        entry['shape'] = (image_shape(self._study.get_scan(scan_id).get_dataset(reco_id))
-                          if spatial else None)
+        entry['shape'] = image_shape(dataset) if spatial else None
         volumes = [size for name, size in groups
                    if not re.search('slice', name, re.IGNORECASE)]
         entry['num_volumes'] = int(np.prod(volumes or [1]))
@@ -1011,10 +1041,24 @@ class BrukerLoader:
         return bvals, bvecs
 
     @staticmethod
-    def _get_dim_info(visu_pars):
-        """check if the frame contains only spatial components"""
-        dim = int(get_value(visu_pars, 'VisuCoreDim'))
-        dim_desc = [str(d) for d in np.atleast_1d(get_value(visu_pars, 'VisuCoreDimDesc'))]
+    def _get_dim_info(visu_pars, dataset=None):
+        """Check whether the frame contains only spatial dimensions."""
+        if visu_pars is not None:
+            dim = int(get_value(visu_pars, 'VisuCoreDim'))
+            dim_desc = [str(d) for d in np.atleast_1d(get_value(visu_pars, 'VisuCoreDimDesc'))]
+        elif dataset is not None:
+            acqp = dataset.parameters.get('acqp')
+            imnd = dataset.parameters.get('imnd')
+            dim = int(get_value(acqp, 'ACQ_dim') or get_value(imnd, 'IMND_dim')
+                      or len(dataset.shape_block) or 2)
+            acq_desc = get_value(acqp, 'ACQ_dim_desc')
+            if acq_desc is not None:
+                dim_desc = [str(d).lower() for d in np.atleast_1d(acq_desc)]
+            else:
+                dim_desc = [str(d).lower() for d in dataset.dim_type
+                            if str(d).lower() != 'frame' and not str(d).upper().startswith('FG_')]
+        else:
+            return 0, 'contain_other'
 
         if not all(x == 'spatial' for x in dim_desc):
             if 'spectroscopic' in dim_desc:

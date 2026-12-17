@@ -246,10 +246,19 @@ def get_filesize(file_path):
     return convert_unit(file_size, unit), unit_dict[unit]
 
 
+def _excel_col(index):
+    """0-based column index -> spreadsheet column label (A..Z, AA..AZ, ...)."""
+    label = ''
+    n = index + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        label = chr(ord('A') + rem) + label
+    return label
+
+
 def bids_validation(df, idx, key, val, num_char_allowed, dtype=None):
-    import string
-    col = string.ascii_uppercase[df.columns.tolist().index(key)]
-    special_char = re.compile(r'[^0-9a-zA-Z]')
+    col = _excel_col(df.columns.tolist().index(key))
+    special_char = re.compile(r'[^0-9a-zA-Z+]')
     str_val = str(val)
     loc = f'col,row:[{col},{idx + 2}]'
     if len(str_val) > num_char_allowed:
@@ -273,32 +282,40 @@ def bids_validation(df, idx, key, val, num_char_allowed, dtype=None):
 
 def get_bids_ref_obj(ref_path, row):
     import json
-    if os.path.exists(ref_path) and ref_path.lower().endswith('.json'):
+
+    from .reference import COMMON_META_REF, FIELDMAP_META_REF, FMRI_META_REF
+
+    if ref_path and os.path.exists(ref_path) and ref_path.lower().endswith('.json'):
         with open(ref_path) as f:
             ref_data = json.load(f)
-        ref = ref_data['common']
-        if row.modality in ['bold', 'cbv', 'epi'] and 'func' in ref_data:
-            # AcquisitionDuration is deprecated by BIDS for func (superseded by
-            # FrameAcquisitionDuration, which Bruker never writes) while staying
-            # optional elsewhere -- so it is dropped here and kept for anat/dwi.
-            ref.pop('AcquisitionDuration', None)
-            for k, v in ref_data['func'].items():
-                if k in ref:
-                    raise InvalidApproach(f'Duplicated key is found at func: {k}')
-                else:
-                    ref[k] = v
-        # the below may not optimal for Bruker system,
-        # only fieldmap and magnitude
-        if row.modality in ['fieldmap', 'phase1', 'phase2',
-                            'phasediff', 'magnitude',
-                            'magnitude1', 'magnitude2'] and 'fmap' in ref_data:
-            for k, v in ref_data['fmap'].items():
-                if k in ref:
-                    raise InvalidApproach(f'Duplicated key is found at func: {k}')
-                else:
-                    ref[k] = v
+        ref = dict(ref_data['common'])
+        func_ref = ref_data.get('func')
+        fmap_ref = ref_data.get('fmap')
+    elif not ref_path:
+        # Without an external -j template, still merge the built-in modality tables
+        # and drop func-deprecated AcquisitionDuration so -j and non-j stay consistent.
+        ref = dict(COMMON_META_REF)
+        func_ref = FMRI_META_REF
+        fmap_ref = FIELDMAP_META_REF
     else:
-        ref = None
+        return None
+
+    if row.modality in ['bold', 'cbv', 'epi'] and func_ref is not None:
+        # AcquisitionDuration is deprecated by BIDS for func (superseded by
+        # FrameAcquisitionDuration, which Bruker never writes) while staying
+        # optional elsewhere -- so it is dropped here and kept for anat/dwi.
+        ref.pop('AcquisitionDuration', None)
+        for k, v in func_ref.items():
+            if k in ref:
+                raise InvalidApproach(f'Duplicated key is found at func: {k}')
+            ref[k] = v
+    if row.modality in ['fieldmap', 'phase1', 'phase2',
+                        'phasediff', 'magnitude',
+                        'magnitude1', 'magnitude2'] and fmap_ref is not None:
+        for k, v in fmap_ref.items():
+            if k in ref:
+                raise InvalidApproach(f'Duplicated key is found at fmap: {k}')
+            ref[k] = v
     return ref
 
 

@@ -32,11 +32,13 @@ def test_derived_reco_inherits_only_acquisition_params():
                        'VisuCoreSize': [256, 256]})
     derived = _Params({'VisuCoreSize': [128, 128]})   # no VisuAcq*; its own matrix
 
-    _analyzer(derived, primary)
+    analyzer = _analyzer(derived, primary)
 
-    assert derived['VisuAcqGradEncoding'] == ['read_enc', 'phase_enc']  # inherited
-    assert derived['VisuAcqImagePhaseEncDir'] == ['col_dir']            # inherited
-    assert derived['VisuCoreSize'] == [128, 128]                        # kept, not primary's
+    assert analyzer.visu_pars['VisuAcqGradEncoding'] == ['read_enc', 'phase_enc']  # inherited
+    assert analyzer.visu_pars['VisuAcqImagePhaseEncDir'] == ['col_dir']            # inherited
+    assert analyzer.visu_pars['VisuCoreSize'] == [128, 128]                        # kept, not primary's
+    # The cached dataset visu_pars must not be mutated in place.
+    assert set(derived) == {'VisuCoreSize'}
 
 
 def test_primary_reco_params_untouched():

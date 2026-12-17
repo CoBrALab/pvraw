@@ -8,10 +8,13 @@ orientation and alignment of imaging data.
 
 from __future__ import annotations
 
+import re
 from copy import copy
 from typing import TYPE_CHECKING
 
 import numpy as np
+from brukerapi.dataset import VISU_DICOM_PV_MATRIX
+from brukerapi.exceptions import UnsupportedDatasetType
 
 from pvraw.api import helper
 from pvraw.lib.subject_orient import (
@@ -22,6 +25,7 @@ from pvraw.lib.subject_orient import (
     inspect_subject_info,
     uses_quadruped_frame,
 )
+from pvraw.lib.utils import get_value
 
 from .base import BaseAnalyzer
 
@@ -33,6 +37,142 @@ if TYPE_CHECKING:
 # definitions live in pvraw.lib.subject_orient.
 SUBJTYPE = SUBJECT_TYPES
 SUBJPOSE = SUBJECT_POSE
+
+
+def _safe_float_array(value):
+    """Parse a scalar/array/string-prefixed numeric JCAMP value into a 1D float array."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        match = re.match(r'\s*([+-]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)', value)
+        return np.array([float(match.group(1))], dtype=float) if match else None
+    try:
+        return np.atleast_1d(np.asarray(value, dtype=float)).reshape(-1)
+    except (TypeError, ValueError):
+        out = []
+        for item in np.atleast_1d(value).reshape(-1):
+            match = re.match(r'\s*([+-]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)', str(item))
+            if not match:
+                return None
+            out.append(float(match.group(1)))
+        return np.array(out, dtype=float)
+
+
+def _legacy_2dseq_affines(dataset):
+    """TEMPORARY ADR 0002 fallback: derive DICOM LPS 4x4 affine(s) for legacy
+    PV2.x-3.x 2dseq reconstructions without ``visu_pars``.
+
+    Upstream issue/PR: https://github.com/isi-nmr/brukerapi-python/pull/237
+    (``_legacy_2dseq_geometry``). ``brukerapi==0.5.0`` raises
+    ``UnsupportedDatasetType`` for ``affine_of_package`` when ``visu_pars`` is
+    absent. When a newer ``brukerapi`` containing #237 is installed,
+    ``AffineAnalyzer`` uses ``dataset.affine_of_package`` directly and this
+    function is not called.
+
+    Removal condition: delete this function and the fallback branch in
+    ``AffineAnalyzer.__init__`` once a ``brukerapi`` release carrying
+    isi-nmr/brukerapi-python#237 is published and the minimum ``brukerapi``
+    floor in ``pyproject.toml`` is raised to it (see ADR 0002 Addendum).
+
+    Follows FILE_FORMAT.md §§5.4, 6.9, 12, 13.3 using ``RECO_fov`` (cm -> mm),
+    ``RECO_size``, ``RECO_transposition``, and ``acqp``/``imnd`` gradient
+    matrices and offsets.
+    """
+    acqp = dataset.parameters.get('acqp')
+    reco = dataset.parameters.get('reco')
+    imnd = dataset.parameters.get('imnd')
+    grad = get_value(acqp, 'ACQ_grad_matrix')
+    if grad is None:
+        raise UnsupportedDatasetType(
+            f'legacy image affine for {dataset.path}, which carries no ACQ_grad_matrix,')
+
+    matrices = np.asarray(grad, dtype=float).reshape(-1, 3, 3)
+    obj_order = get_value(acqp, 'ACQ_obj_order')
+    if matrices.shape[0] > 1 and obj_order is not None:
+        order = np.atleast_1d(np.asarray(obj_order, dtype=int)).reshape(-1)
+        if order.size == matrices.shape[0]:
+            matrices = matrices[np.argsort(order)]
+
+    dim = int(get_value(acqp, 'ACQ_dim') or get_value(imnd, 'IMND_dim') or len(dataset.shape_block))
+    nslices = int(get_value(acqp, 'NSLICES') or matrices.shape[0])
+
+    fov_cm = _safe_float_array(get_value(reco, 'RECO_fov'))
+    if fov_cm is None:
+        fov_cm = _safe_float_array(get_value(imnd, 'IMND_fov'))
+    if fov_cm is None:
+        fov_cm = _safe_float_array(get_value(acqp, 'ACQ_fov'))
+    if fov_cm is None or fov_cm.size < 2:
+        raise UnsupportedDatasetType(
+            f'legacy image affine for {dataset.path}, which carries no FOV,')
+    fov = fov_cm * 10.0  # cm -> mm
+
+    size = _safe_float_array(get_value(reco, 'RECO_size'))
+    if size is None or size.size < 2:
+        size = np.array(dataset.shape_block, dtype=float)
+    transp = get_value(reco, 'RECO_transposition')
+    t0 = int(np.atleast_1d(transp)[0]) if transp is not None else 0
+
+    read_off = _safe_float_array(get_value(acqp, 'ACQ_read_offset'))
+    if read_off is None:
+        read_off = _safe_float_array(get_value(imnd, 'IMND_read_offset'))
+    phase_off = _safe_float_array(get_value(acqp, 'ACQ_phase1_offset'))
+    if phase_off is None:
+        phase_off = _safe_float_array(get_value(imnd, 'IMND_phase1_offset'))
+    slice_off = _safe_float_array(get_value(acqp, 'ACQ_slice_offset'))
+    if slice_off is None:
+        slice_off = _safe_float_array(get_value(imnd, 'IMND_slice_offset'))
+    offs = [np.zeros(1) if v is None else v for v in (read_off, phase_off, slice_off)]
+
+    sepn = _safe_float_array(get_value(acqp, 'ACQ_slice_sepn'))
+    thick = _safe_float_array(get_value(acqp, 'ACQ_slice_thick') or get_value(imnd, 'IMND_slice_thick'))
+    if nslices <= 1:
+        default_spacing = float(thick[0]) if (thick is not None and thick[0] > 0) else 1.0
+    else:
+        default_spacing = (float(sepn[0]) if (sepn is not None and sepn[0] > 0)
+                           else (float(thick[0]) if (thick is not None and thick[0] > 0) else 1.0))
+
+    # Group consecutive slices sharing the same gradient orientation into packages.
+    packages = []
+    if dim == 3:
+        packages = [(0, 1)]
+    else:
+        start = 0
+        for idx in range(1, nslices):
+            m_prev = matrices[min(idx - 1, len(matrices) - 1)]
+            m_curr = matrices[min(idx, len(matrices) - 1)]
+            if not np.allclose(m_prev, m_curr, atol=1e-4):
+                packages.append((start, idx - start))
+                start = idx
+        packages.append((start, nslices - start))
+
+    def _at(arr, idx):
+        return arr[min(idx, len(arr) - 1)]
+
+    affines = []
+    frame = VISU_DICOM_PV_MATRIX
+    for first, count in packages:
+        matrix = _at(matrices, first)
+        read, phase, normal = (frame @ matrix.T).T
+        centre = frame @ (matrix.T @ [_at(v, first) for v in offs])
+        cols = [-read * fov[0] / size[0], -phase * fov[1] / size[1]]
+        origin = centre + read * fov[0] / 2.0 + phase * fov[1] / 2.0
+        if dim == 3:
+            step = fov[2] / size[2]
+            cols.append(normal * step)
+            origin = origin - normal * (fov[2] / 2.0)
+        else:
+            step = default_spacing
+            if count > 1 and len(offs[2]) > first + 1 and offs[2][first + 1] != offs[2][first]:
+                step = offs[2][first + 1] - offs[2][first]
+            cols.append(normal * step)
+        if t0 > 0:
+            a, b = (0, dim - 1) if t0 >= dim else (t0 - 1, t0)
+            cols[a], cols[b] = cols[b], cols[a]
+        aff = np.eye(4)
+        aff[:3, :3] = np.column_stack(cols)
+        aff[:3, 3] = origin
+        affines.append(aff)
+    return affines[0] if len(affines) == 1 else affines
 
 
 class AffineAnalyzer(BaseAnalyzer):
@@ -62,15 +202,22 @@ class AffineAnalyzer(BaseAnalyzer):
     def __init__(self, infoobj: ScanInfo, dataset):
         infoobj = copy(infoobj)
         packs = infoobj.slicepack['num_slice_packs']
-        if packs > 1:
-            # More than one package means more than one geometry, so each gets
-            # its own affine -- and its own image downstream. Asked for by index
-            # rather than through `slice_packages`, which splits the array and
-            # so would read the 2dseq just to place it.
-            self.affine = [np.asarray(dataset.affine_of_package(i), dtype=float)
-                           for i in range(packs)]
-        else:
-            self.affine = np.asarray(dataset.affine_of_package(0), dtype=float)
+        try:
+            if packs > 1:
+                # More than one package means more than one geometry, so each gets
+                # its own affine -- and its own image downstream. Asked for by index
+                # rather than through `slice_packages`, which splits the array and
+                # so would read the 2dseq just to place it.
+                self.affine = [np.asarray(dataset.affine_of_package(i), dtype=float)
+                               for i in range(packs)]
+            else:
+                self.affine = np.asarray(dataset.affine_of_package(0), dtype=float)
+        except UnsupportedDatasetType:
+            if dataset.parameters.get('visu_pars') is not None:
+                raise
+            # TEMPORARY ADR 0002 fallback for brukerapi==0.5.0 until
+            # isi-nmr/brukerapi-python#237 is released and becomes the floor.
+            self.affine = _legacy_2dseq_affines(dataset)
 
         self.subj_type = infoobj.orientation['subject_type'] if hasattr(infoobj, 'orientation') else None
         self.subj_position = infoobj.orientation['subject_position'] if hasattr(infoobj, 'orientation') else None

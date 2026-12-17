@@ -17,17 +17,17 @@ classifiers = [
     'Programming Language :: Python :: 3.14',
 ]
 dependencies = [
-    # >=0.4.6 for the identity properties read through the Dataset: 2dseq
-    # subj_id from VisuSubjectId (isi-nmr/brukerapi-python#219) and
-    # study_id/study_nr as identifier/number (#220).
-    'brukerapi>=0.4.6',
+    # >=0.5.0 for locale-independent parse_pvtime, PV360 VisuMagneticFieldStrength/
+    # modality_offset/sw_hz/dwell_s, legacy PV2/3 2dseq discovery, and MRS
+    # fid_proc.64/fid_refscan.64/pv2tsdata/ser/fid support (isi-nmr/brukerapi-python#227-#235).
+    'brukerapi>=0.5.0',
     'pyyaml>=6.0.1',
     'numpy>=1.23.2',
     'nibabel>=3.2.1',
     'pandas>=1.5.0',
-    # >=1.2 for `schema.bids_version` and the `rules.sidecars` layout the BIDS
-    # conformance work reads; 0.7 predates both.
-    'bidsschematools>=1.2',
+    # >=2.0 for BIDS 1.11.2 schema (BigDelta/SmallDelta, dwi ScannerDerivatives,
+    # mrs datatype, BIDS URI IntendedFor).
+    'bidsschematools>=2.0',
     # Sidecar values are checked against the schema's own `objects/metadata`
     # definitions, which are valid JSON Schema (lib/bids.py::value_problem).
     'jsonschema>=4.0',
@@ -70,7 +70,7 @@ dev = [
     "ruff>=0.16.0",
     "pytest",
     "types-PyYAML",
-    "bids-validator-deno",
+    "bids-validator-deno>=3.1.0",
 ]
 
 [tool.hatch.version]

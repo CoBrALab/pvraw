@@ -16,15 +16,32 @@ ERROR_MESSAGES = {
 #   Else, new key - value dictionary will be return (for the cases with sub-keys)
 # If string is entered as value, The value of given parameter will be parsed from parameter files
 COMMON_META_REF = {
-    'Manufacturer': 'VisuManufacturer',
-    'ManufacturersModelName': 'VisuStation',
+    'Manufacturer': ['VisuManufacturer', 'ORIGIN'],
+    'ManufacturersModelName': ['VisuStation', 'INSTRUM'],
     'DeviceSerialNumber': {'SN': 'VisuSystemOrderNumber', 'Equation': 'str(SN)'},  # BIDS type: string
-    'StationName': 'VisuStation',
+    'StationName': ['VisuStation', 'INSTRUM'],
     # BIDS RECOMMENDED scanner field is plural 'SoftwareVersions' (DICOM
     # 0018,1020); the singular 'SoftwareVersion' is the stimulus-presentation
-    # field. ACQ_sw_version is the PV5.1 fallback.
+    # field. ACQ_sw_version is the PV5.1 / legacy fallback.
     'SoftwareVersions': ['VisuAcqSoftwareVersion', 'ACQ_sw_version'],
-    'MagneticFieldStrength': {'Freq': 'VisuAcqImagingFrequency', 'Equation': 'Freq / 42.576'},
+    # PV360 writes the field strength directly in Tesla (VisuMagneticFieldStrength).
+    # Earlier ParaVision versions only record the Larmor frequency, so divide by the
+    # gyromagnetic ratio (MHz/T) of the acquired nucleus rather than assuming 1H.
+    'MagneticFieldStrength': [
+        {'B0': 'VisuMagneticFieldStrength', 'Equation': 'float(B0) if float(B0) > 0 else None'},
+        {
+            'Freq': ['VisuAcqImagingFrequency', 'BF1', 'IMND_bf1'],
+            'Nuc': ['VisuAcqImagedNucleus', 'NUCLEUS', 'PVM_Nucleus1', 'NUC1', 'IMND_nucleus', 0],
+            'Equation': (
+                "float(Freq) / {'1H': 42.5774785, 'H_1': 42.5774785, "
+                "'2H': 6.53590, 'H_2': 6.53590, '3He': 32.434, '7Li': 16.546, "
+                "'13C': 10.7084, 'C_13': 10.7084, '15N': 4.316, '17O': 5.7716, "
+                "'19F': 40.0776, 'F_19': 40.0776, '23Na': 11.2686, 'Na_23': 11.2686, "
+                "'31P': 17.2515, 'P_31': 17.2515, '129Xe': 11.777}"
+                "['1H' if Nuc == 0 else str(Nuc).strip('<>')] if float(Freq) > 0 else None"
+            ),
+        },
+    ],
     # The scan-level `configscan` file is the only record of the gradient set;
     # brukerapi loads it as an optional parameter file since 0.4.5
     # (isi-nmr/brukerapi-python#190), so absence -- PV5.1 has no configscan --
@@ -52,8 +69,12 @@ COMMON_META_REF = {
     'ScanningSequence': 'VisuAcqSequenceName',
     'SequenceVariant': 'VisuAcqEchoSequenceType',
     # BIDS: '2D' or '3D'. PVM_SpatDimEnum is '2D'/'3D' on PV6+; fall back to
-    # VisuCoreDim (2/3) -> '2D'/'3D' for PV5.1.
-    'MRAcquisitionType': ['PVM_SpatDimEnum', {'Dim': 'VisuCoreDim', 'Equation': "str(int(Dim)) + 'D'"}],
+    # VisuCoreDim (2/3) -> '2D'/'3D' for PV5.1, then ACQ_dim / IMND_dim for legacy PV2/3.
+    'MRAcquisitionType': [
+        'PVM_SpatDimEnum',
+        {'Dim': ['VisuCoreDim', 'ACQ_dim', 'IMND_dim'],
+         'Equation': "str(int(Dim)) + 'D' if int(Dim) in (2, 3) else None"},
+    ],
     'SequenceName': ['VisuAcquisitionProtocol', 'ACQ_protocol_name'],  # if first component are None
     'PulseSequenceDetails': 'ACQ_scan_name',
     # IN_PLANE_SPATIAL_ENCODING
@@ -130,11 +151,21 @@ COMMON_META_REF = {
         'Equation': '((ES/1000.0)/ACC)*(NPE-1)',
     },
     # TIMING_PARAMETERS
-    'EchoTime': {'TE': 'VisuAcqEchoTime', 'Equation': 'np.array(TE)/1000'},
+    'EchoTime': {'TE': ['VisuAcqEchoTime', 'ACQ_echo_time', 'IMND_echo_time'],
+                 'Equation': 'np.array(TE, dtype=float)/1000'},
     # BIDS wants a single number in SECONDS. Bruker VisuAcqInversionTime is in
     # ms, and is an array for multi-TI (e.g. Look-Locker) sequences -> convert
-    # the scalar case to seconds; leave multi-TI unset (not a single number).
-    'InversionTime': {'TI': 'VisuAcqInversionTime', 'Equation': 'TI/1000 if np.ndim(TI) == 0 else None'},
+    # scalar or uniform-value arrays to seconds; leave genuinely multi-TI unset.
+    'InversionTime': [
+        {'TI': 'VisuAcqInversionTime',
+         'Equation': 'float(np.asarray(TI, dtype=float).flat[0]) / 1000.0 '
+                     'if (np.unique(np.asarray(TI, dtype=float)).size == 1 '
+                     'and float(np.asarray(TI, dtype=float).flat[0]) > 0) else None'},
+        {'TI': 'ACQ_inversion_time',
+         'Equation': 'float(np.asarray(TI, dtype=float).flat[0]) / 1000.0 '
+                     'if (np.unique(np.asarray(TI, dtype=float)).size == 1 '
+                     'and float(np.asarray(TI, dtype=float).flat[0]) > 0) else None'},
+    ],
     # RepetitionTime is REQUIRED for func and valid for anat/dwi, so emit it
     # for every scan. It used to live only in FMRI_META_REF, so the one-shot
     # conversion path (save_json with metadata=None) produced func sidecars
@@ -142,11 +173,34 @@ COMMON_META_REF = {
     #
     # BIDS wants ONE number. Variable-TR sequences (RAREVTR) return an array, e.g.
     # [5.5, 3.0, 1.5, 0.8, 0.4, 0.2] -- the same trap InversionTime already guards
-    # against. Emitting the array is invalid, and the reference validator does not
-    # catch it: RepetitionTime is named only in the func/bold and mrs rule groups,
-    # so on an anat file no rule applies and the value is never type-checked.
-    'RepetitionTime': {'TR': 'VisuAcqRepetitionTime',
-                       'Equation': 'TR/1000 if np.ndim(TR) == 0 else None'},
+    # against. Uniform arrays (e.g. PV360 MGE ISA writing [800, 800, ...]) collapse
+    # to their single value; genuinely varying arrays are omitted.
+    'RepetitionTime': [
+        {'TR': 'VisuAcqRepetitionTime',
+         'Equation': 'float(np.asarray(TR, dtype=float).flat[0]) / 1000.0 '
+                     'if (np.unique(np.asarray(TR, dtype=float)).size == 1 '
+                     'and float(np.asarray(TR, dtype=float).flat[0]) > 0) else None'},
+        {'TR': 'ACQ_repetition_time',
+         'Equation': 'float(np.asarray(TR, dtype=float).flat[0]) / 1000.0 '
+                     'if (np.unique(np.asarray(TR, dtype=float)).size == 1 '
+                     'and float(np.asarray(TR, dtype=float).flat[0]) > 0) else None'},
+    ],
+    # Diffusion gradient timing (BIDS 1.11.2, seconds). PVM_DwGradSep (Delta) and
+    # PVM_DwGradDur (delta) are stored in ms on Bruker DWI methods.
+    'BigDelta': {
+        'D': 'PVM_DwGradSep',
+        'Equation': '(np.asarray(D, dtype=float) / 1000.0).tolist() '
+                    'if (np.size(D) > 1 and np.all(np.asarray(D, dtype=float) > 0)) '
+                    'else (float(np.asarray(D, dtype=float).flat[0]) / 1000.0 '
+                    'if float(np.asarray(D, dtype=float).flat[0]) > 0 else None)',
+    },
+    'SmallDelta': {
+        'D': 'PVM_DwGradDur',
+        'Equation': '(np.asarray(D, dtype=float) / 1000.0).tolist() '
+                    'if (np.size(D) > 1 and np.all(np.asarray(D, dtype=float) > 0)) '
+                    'else (float(np.asarray(D, dtype=float).flat[0]) / 1000.0 '
+                    'if float(np.asarray(D, dtype=float).flat[0]) > 0 else None)',
+    },
     # Wall-clock duration of the acquisition, in seconds. PVM_ScanTime does not
     # exist on PV5.1 (only the display string PVM_ScanTimeStr), so the previous
     # mapping silently emitted nothing there; VisuAcqScanTime is written by every
@@ -173,35 +227,115 @@ COMMON_META_REF = {
                           'Equation': "D/1000.0 if M == 'On' else None"},
     # One acquisition time per reconstructed slice (seconds). ACQ_obj_order is
     # the slice acquisition order; argsort inverts it to each slice's time.
-    # Emit only when the order length equals the multi-slice count (NSLICES);
-    # multi-echo/multi-TI orders have length NSLICES*N and are skipped.
-    # save_json additionally drops it if the length ever disagrees with the
-    # written NIfTI's slice dimension.
+    # Emit only when the order length equals the multi-slice count (NSLICES) and
+    # neither multiband acceleration nor sparse inter-volume PackDel invalidates
+    # uniform TR/NS spacing. save_json additionally drops it if the length ever
+    # disagrees with the written NIfTI's slice dimension.
     'SliceTiming': {
-        'TR': 'VisuAcqRepetitionTime',
+        'TR': ['VisuAcqRepetitionTime', 'ACQ_repetition_time'],
         'Order': 'ACQ_obj_order',
         'NS': 'NSLICES',
-        'Equation': '(np.argsort(np.asarray(Order)) * (TR/1000.0/NS)).tolist() '
-        'if (NS is not None and NS > 1 and np.size(Order) == NS) else None',
+        'MB': ['PVM_MbEncAccelFactor', 1],
+        'PD': ['PackDel', 0.0],
+        'Equation': (
+            '(np.argsort(np.asarray(Order)) * '
+            '(float(np.asarray(TR, dtype=float).flat[0])/1000.0/NS)).tolist() '
+            'if (NS is not None and NS > 1 and np.size(Order) == NS '
+            'and np.unique(np.asarray(TR, dtype=float)).size == 1 '
+            'and float(MB) <= 1 and float(PD) <= 0.001) else None'
+        ),
     },
     # pvraw always reconstructs slices along the 3rd (k) axis; emit 'k' for
     # multi-slice data, else unset. (BIDS requires a string i/j/k, not the
     # integer the old where/len mapping produced.)
     'SliceEncodingDirection': {'NS': 'NSLICES', 'Equation': "'k' if (NS and NS > 1) else None"},
-    # Receiver dwell time per readout point (seconds) = 1/bandwidth. PVM_EffSWh
-    # (== SW_h) is the full sampling bandwidth in Hz; 1/VisuAcqPixelBandwidth
-    # was the whole-line duration (too large by the readout matrix size).
-    'DwellTime': {'SWh': ['PVM_EffSWh', 'SW_h'], 'Equation': '1/SWh'},
+    # Receiver dwell time per readout point (seconds) = 1/bandwidth. Guard SWh > 0
+    # because PV360 3.4+ writes SW_h = 0 and records job bandwidth in ACQ_jobs[0][5]
+    # (FILE_FORMAT.md 5.6).
+    'DwellTime': [
+        {'SWh': 'PVM_EffSWh', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
+        {'SWh': 'SW_h', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
+        {'J': 'ACQ_jobs',
+         'Equation': '1.0 / float(np.atleast_2d(J)[0][5]) '
+                     'if (np.atleast_2d(J).shape[1] > 5 and float(np.atleast_2d(J)[0][5]) > 0) else None'},
+        {'SWh': 'PVM_SpecSWH', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
+        {'SWh': 'IMND_sw_h', 'Equation': '1.0 / float(SWh) if float(SWh) > 0 else None'},
+    ],
     # RF_AND_CONTRAST, SLICE_ACCELERATION
     # BIDS requires FlipAngle > 0; drop non-positive values.
-    'FlipAngle': {'FA': 'VisuAcqFlipAngle', 'Equation': 'FA if np.all(np.asarray(FA) > 0) else None'},
+    'FlipAngle': {'FA': ['VisuAcqFlipAngle', 'ACQ_flip_angle'],
+                  'Equation': 'FA if np.all(np.asarray(FA) > 0) else None'},
     # MAGNETIZATION TRANSFER
-    # Whether an MT module was played. PV360 renames the parameter. The MT *pulse*
-    # parameters are present even when the module is off, so they describe a pulse
-    # that was never played -- they stay unmapped, see UNMAPPED_WITH_SOURCE.
+    # Whether an MT module was played. PV360 renames the parameter to PVM_SatTrans*.
+    # Pulse fields are gated on OnOff == 'On' so inactive defaults are never emitted.
     'MTState': [
         {'MT': 'PVM_MagTransOnOff', 'Equation': "MT == 'On'"},
         {'MT': 'PVM_SatTransOnOff', 'Equation': "MT == 'On'"},
+    ],
+    # Omit scalar MTOffsetFrequency when 0 Hz or when a CEST method stores a
+    # multi-offset frequency list in separate method parameters (e.g.
+    # MT_Offsets_NoM0, Cest_Offsets, PVM_ppgFreqList1), where PVM_MagTransOffset
+    # holds an unused default rather than the acquired saturation offsets.
+    'MTOffsetFrequency': [
+        {
+            'ON': 'PVM_MagTransOnOff',
+            'V': 'PVM_MagTransOffset',
+            'L1': ['MT_Offsets_NoM0', 0],
+            'L2': ['Cest_Offsets', 0],
+            'L3': ['CEST_Offsets', 0],
+            'L4': ['CestArray', 0],
+            'L5': ['PVM_ppgFreqList1', 0],
+            'Equation': (
+                "float(np.asarray(V, dtype=float).flat[0]) "
+                "if (ON == 'On' and np.unique(np.asarray(V, dtype=float)).size == 1 "
+                "and float(np.asarray(V, dtype=float).flat[0]) != 0.0 "
+                "and all(np.unique(np.asarray(x, dtype=float)).size <= 1 "
+                "for x in (L1, L2, L3, L4, L5))) else None"
+            ),
+        },
+        {
+            'ON': 'PVM_SatTransOnOff',
+            'V': ['PVM_SatTransFreqValues', 'PVM_SatTransFL'],
+            'Equation': (
+                "float(np.asarray(V, dtype=float).flat[0]) "
+                "if (ON == 'On' and float(np.asarray(V, dtype=float).flat[0]) != 0.0 "
+                "and np.unique(np.asarray(V, dtype=float)).size == 1) else None"
+            ),
+        },
+    ],
+    'MTPulseBandwidth': [
+        {'ON': 'PVM_MagTransOnOff', 'P': 'PVM_MagTransPulse1',
+         'Equation': "float(np.atleast_2d(P)[0][1]) if (ON == 'On' and float(np.atleast_2d(P)[0][1]) > 0) else None"},
+        {'ON': 'PVM_SatTransOnOff', 'P': 'PVM_SatTransPulse',
+         'Equation': "float(np.atleast_2d(P)[0][1]) if (ON == 'On' and float(np.atleast_2d(P)[0][1]) > 0) else None"},
+    ],
+    'MTNumberOfPulses': [
+        {'ON': 'PVM_MagTransOnOff', 'N': 'PVM_MagTransPulsNumb',
+         'Equation': "int(N) if (ON == 'On' and int(N) > 0) else None"},
+        {'ON': 'PVM_SatTransOnOff', 'N': 'PVM_SatTransNPulses',
+         'Equation': "int(N) if (ON == 'On' and int(N) > 0) else None"},
+    ],
+    'MTPulseDuration': [
+        {'ON': 'PVM_MagTransOnOff', 'P': 'PVM_MagTransPulse1',
+         'Equation': "float(np.atleast_2d(P)[0][0]) / 1000.0 if (ON == 'On' and float(np.atleast_2d(P)[0][0]) > 0) else None"},
+        {'ON': 'PVM_SatTransOnOff', 'P': 'PVM_SatTransPulse',
+         'Equation': "float(np.atleast_2d(P)[0][0]) / 1000.0 if (ON == 'On' and float(np.atleast_2d(P)[0][0]) > 0) else None"},
+    ],
+    'MTPulseShape': [
+        {'ON': 'PVM_MagTransOnOff', 'E': 'PVM_MagTransPulse1Enum',
+         'Equation': (
+             "(lambda s: 'HARD' if s.startswith('bp') else "
+             "'GAUSSIAN' if s.startswith('gauss') else "
+             "'SINC' if s.startswith('sinc') else None)(str(E).lower()) "
+             "if ON == 'On' else None"
+         )},
+        {'ON': 'PVM_SatTransOnOff', 'E': 'PVM_SatTransPulseEnum',
+         'Equation': (
+             "(lambda s: 'HARD' if s.startswith('bp') else "
+             "'GAUSSIAN' if s.startswith('gauss') else "
+             "'SINC' if s.startswith('sinc') else None)(str(E).lower()) "
+             "if ON == 'On' else None"
+         )},
     ],
     # SPOILING
     # VisuAcqSpoiling (PV6+) states the spoiling regime directly and its enum maps
@@ -325,6 +459,21 @@ COMPUTED_AT_WRITE = {
     'TaskName': 'save_json(task_name=...), from the datasheet task- entity',
     'IntendedFor': 'save_json(intended_for=...); no Bruker parameter records intent',
     'Units': "save_json's fieldmap branch, via _bids_fieldmap_units(VisuCoreDataUnits)",
+    # ASL fields computed by lib/asl.sidecar_fields (need method name, frame groups, or volume count)
+    'ArterialSpinLabelingType': 'lib/asl.sidecar_fields, from FAIR (PASL) or CASL method name',
+    'BackgroundSuppression': 'lib/asl.sidecar_fields, False (ParaVision FAIR/CASL has no module)',
+    'VascularCrushing': 'lib/asl.sidecar_fields, False (ParaVision FAIR/CASL has no module)',
+    'M0Type': 'lib/asl.sidecar_fields, Absent unless operator declares a separate M0 scan',
+    'TotalAcquiredPairs': 'lib/asl.sidecar_fields, min(label, control) from aslcontext',
+    'BolusCutOffFlag': 'lib/asl.sidecar_fields, False (ParaVision FAIR has no Q2TIPS/QUIPSS)',
+    'PASLType': 'lib/asl.sidecar_fields, FAIR',
+    'LabelingSlabThickness': 'lib/asl.sidecar_fields, PVM_FairInvSlabThick / InvSlabThick (mm)',
+    'LabelingDuration': 'lib/asl.sidecar_fields, CASL_LabelTime / PVM_CaslLabelTime (ms -> s)',
+    'PostLabelingDelay': 'lib/asl.sidecar_fields, CASL_PostLabelTime / PVM_CaslPostLabelTime or unravelled VisuAcqInversionTime',
+    'AcquisitionVoxelSize': 'lib/asl.sidecar_fields, PVM_SpatResol + PVM_SliceThick (mm)',
+    'LabelingDistance': 'lib/asl.sidecar_fields, CASL_LabelSliceOffset / PVM_CaslLabelSliceOffset (mm)',
+    'LabelingPulseAverageGradient': 'lib/asl.sidecar_fields, CASL_LabelGradient / PVM_CaslLabelGradient (mT/m)',
+    'CASLType': 'lib/asl.sidecar_fields, CASL_LabelCoil / PVM_CaslLabelCoil',
 }
 
 #: Fields with a real Bruker source that is deliberately still not wired up, and why.
@@ -334,19 +483,10 @@ COMPUTED_AT_WRITE = {
 #: emitting nothing: it is wrong data wearing the right key. Each entry says what
 #: would settle it.
 UNMAPPED_WITH_SOURCE = {
-    # PVM_MagTransOnOff is 'Off' in all 1642 corpus method files that declare it, so
-    # the pulse parameters below always describe a module that was never played, and
-    # the struct indexing cannot be checked against a scan that used it. They are read
-    # from PVM_MagTransPulse1, which is a struct ROW (a list of lists), not the flat
-    # array the field order suggests -- exactly the kind of detail that needs a real
-    # MT-on scan to confirm. Needs: one acquisition with MT enabled.
-    'MTOffsetFrequency': 'PVM_MagTransOffset (Hz); no corpus scan has MT on',
-    'MTPulseBandwidth': 'PVM_MagTransPulse1[0][1] (.Bandwidth, Hz); no corpus scan has MT on',
-    'MTNumberOfPulses': 'PVM_MagTransPulsNumb; no corpus scan has MT on',
-    'MTPulseDuration': 'PVM_MagTransPulse1[0][0] (.Length, ms -> s); no corpus scan has MT on',
-    'MTPulseShape': 'PVM_MagTransPulse1Enum; no corpus scan has MT on, and only bp/gauss/'
-                    'sinc reach a BIDS enum value -- FERMI/GAUSSHANN/SINCHANN/SINCGAUSS '
-                    'have no Bruker equivalent',
+    'LabelingOrientation': 'CASL_Vec / CASL_GeoCub; scanner-frame vector needs patient-frame '
+                           'verification on an oblique CASL scan before emitting',
+    'LabelingPulseAverageB1': 'CASL_RFPulAmpl / PVM_CaslRFPulAmpl; pulse-amplitude column '
+                              'units need verification against CASL manual',
     'ScanOptions': 'PV6+ composition of VisuAcqSaturation / VisuAcqPartialFourier / '
                    'VisuAcqSpectralSuppression / VisuAcqFlowCompensation / '
                    'VisuCardiacSynchUsed / VisuRespSynchUsed into DICOM (0018,0022) codes. '
@@ -375,6 +515,10 @@ NO_BRUKER_SOURCE = {
                               'polarity claim we cannot support',
     'ReceiveCoilActiveElements': 'VisuCoilReceiveType is the coil geometry KIND '
                                  '(VOLUME_COIL/SURFACE_COIL), not the active element set',
+    'TablePosition': 'VisuCoreModalityOffset is an inter-modality registration offset '
+                     'with opposite Z sign to ACQ_AtsOffsets/ACQ_AtsCurrentOffset; '
+                     'Bruker ATS parameters record only a 1D cradle position along the '
+                     'rail without a confirmed 3D sign/axis convention for BIDS TablePosition',
     'NumberTransmitCoilActiveElements': 'no parameter enumerates transmit elements',
     'MatrixCoilMode': 'no DICOM 0018,9008 equivalent. PVM_EncNReceivers/PVM_EncActReceivers '
                       'describe receiver count, not the analog combination mode',
@@ -388,10 +532,22 @@ NO_BRUKER_SOURCE = {
     'B0FieldIdentifier': 'a BIDS organisational label, not a measurement; synthesised by '
                          'the converter when fieldmap pairing lands',
     'B0FieldSource': 'as B0FieldIdentifier',
-    'TablePosition': 'ACQ_position_X/Y/Z are hard-assigned 0 in every method; no table '
-                     'position is recorded',
     'FrameAcquisitionDuration': 'VisuAcqFrameTime is declared in PV6 but written to zero '
                                 'real visu_pars files across PV5/6/7/360',
+    'BackgroundSuppressionNumberPulses': 'ParaVision FAIR/CASL has no background suppression module',
+    'BackgroundSuppressionPulseTime': 'as BackgroundSuppressionNumberPulses',
+    'BolusCutOffDelayTime': 'ParaVision FAIR has no Q2TIPS/QUIPSS bolus cut-off module',
+    'BolusCutOffTechnique': 'as BolusCutOffDelayTime',
+    'LabelingEfficiency': 'no Bruker parameter; literature or simulation value',
+    'LabelingLocationDescription': 'free-text anatomical description; no Bruker parameter',
+    'LabelingPulseDuration': 'pCASL pulse train parameter; ParaVision ships continuous CASL, not pCASL',
+    'LabelingPulseFlipAngle': 'as LabelingPulseDuration',
+    'LabelingPulseInterval': 'as LabelingPulseDuration',
+    'LabelingPulseMaximumGradient': 'as LabelingPulseDuration',
+    'LookLocker': 'ParaVision FAIR/CASL does not implement Look-Locker ASL readout',
+    'M0Estimate': 'no Bruker parameter; user-supplied calibration value',
+    'PCASLType': 'ParaVision ships continuous CASL, not pCASL',
+    'VascularCrushingVENC': 'ParaVision FAIR/CASL has no vascular crushing module',
     'NumberOfVolumesDiscardedByUser': 'post-hoc by definition; nothing on the scanner knows',
     'NegativeContrast': 'no parameter',
     'MixingTime': 'StTM exists but is STEAM single-voxel MRS; BIDS requires MixingTime for '

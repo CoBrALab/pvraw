@@ -13,6 +13,8 @@ import datetime as dt
 import os
 import re
 
+import numpy as np
+
 from .subject_orient import uses_quadruped_frame
 from .utils import get_value
 
@@ -28,7 +30,7 @@ PARTICIPANT_DESCRIPTIONS = {
                                'Phantom), never a taxonomy. Fill this in yourself.'},
     'age': {'Description': 'Age of the subject at acquisition, derived from '
                            'SUBJECT_dbirth and the study date.',
-            'Units': 'years'},
+            'Units': 'year'},
     'sex': {'Description': 'Phenotypical sex, from SUBJECT_sex_animal / '
                            'SUBJECT_sex_human / SUBJECT_gender.',
             'Levels': {'male': 'male', 'female': 'female'}},
@@ -45,85 +47,79 @@ _UNSET_WEIGHT_KG = 0.001
 
 _SEX = {'male': 'male', 'm': 'male', 'female': 'female', 'f': 'female'}
 
-_LEGACY_DATETIME = re.compile(r'(\d{2}):(\d{2}):(\d{2})\s+(\d+\s+\w+\s+\d{4})')
-_ISO_DATETIME = re.compile(r'(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})')
-_DAY_MONTH_YEAR = re.compile(r'^\s*(\d+\s+\w+\s+\d{4})\s*$')
+_DAY_MONTH_YEAR = re.compile(r'^\s*(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s*$')
+_ENGLISH_MONTHS = {
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+}
 
 
 def parse_datetime(value):
     """A Bruker date/time as a naive ``datetime``, or None.
 
-    ParaVision writes three forms: a PV5.1 ``HH:MM:SS D Mon YYYY`` string, an
-    ISO ``YYYY-MM-DDThh:mm:ss`` string optionally followed by ``,fff`` and a UTC
-    offset, and -- PV360's ``SUBJECT_study_date`` -- the ``pvtime_t`` struct
-    ``(seconds, milliseconds, tzMinutes)`` (FILE_FORMAT.md section 2.2), which
-    ``get_value`` returns as a one-row list.
+    Delegates timestamp parsing to locale-independent
+    ``brukerapi.utils.parse_pvtime`` (ADR 0002), which handles PV5.1
+    ``HH:MM:SS D Mon YYYY`` strings, ISO ``YYYY-MM-DDThh:mm:ss[,fff][±HHMM]``
+    strings, PV360 ``pvtime_t`` structs ``(seconds, milliseconds, tzMinutes)``,
+    and legacy Unix-epoch integers.
 
-    Naive on purpose. The scanner records wall-clock with no zone, so attaching one
-    would shift the time -- the same reasoning as ``loader.get_scan_time``. The
-    struct form carries its offset, which is applied so that the result is the
-    same wall-clock the string forms give.
+    Naive whole-second ``datetime``: string and ``pvtime_t`` struct timestamps
+    preserve scanner wall-clock time (their zone is stripped rather than
+    guessed), while legacy integer ``ACQ_abs_time`` Unix timestamps are in UTC.
     """
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
-    if not isinstance(value, str):
-        return _from_pvtime(value)
-    text = str(value)
-    iso = _ISO_DATETIME.match(text)
-    if iso:
-        return dt.datetime(*(int(g) for g in iso.groups()))  # noqa: DTZ001
-    legacy = _LEGACY_DATETIME.match(text)
-    if legacy:
-        hour, minute, second, date_part = legacy.groups()
-        day = parse_date(date_part)
-        if day is None:
-            return None
-        return dt.datetime.combine(day, dt.time(int(hour), int(minute), int(second)))
-    return None
+    from brukerapi.utils import parse_pvtime
 
-
-def _from_pvtime(value):
-    """A ``pvtime_t`` struct ``(seconds, milliseconds, tzMinutes)`` as the naive
-    local wall-clock ``datetime``, or None for anything else."""
-    rows = value.tolist() if hasattr(value, 'tolist') else value
-    if isinstance(rows, (list, tuple)) and len(rows) == 1 and isinstance(rows[0], (list, tuple)):
-        rows = rows[0]
-    if not isinstance(rows, (list, tuple)) or len(rows) != 3:
-        return None
     try:
-        seconds, _millis, tz_minutes = (int(v) for v in rows)
-    except (TypeError, ValueError):
+        stamp = parse_pvtime(value)
+    except (ValueError, TypeError, OverflowError):
         return None
-    stamp = dt.datetime.fromtimestamp(seconds, dt.UTC) + dt.timedelta(minutes=tz_minutes)
-    return stamp.replace(tzinfo=None)
+    return stamp.replace(microsecond=0, tzinfo=None)
 
 
 def parse_date(value):
-    """A bare ``D Mon YYYY`` date, or None. Used for SUBJECT_dbirth."""
+    """A bare ``D Mon YYYY`` date, or None. Locale-independent; used for SUBJECT_dbirth."""
     if value is None:
         return None
     match = _DAY_MONTH_YEAR.match(str(value))
     if not match:
         return None
+    day, month_name, year = match.groups()
+    month = _ENGLISH_MONTHS.get(month_name.lower())
+    if month is None:
+        return None
     try:
-        # The month name is ParaVision's own English abbreviation, not the locale's.
-        return dt.datetime.strptime(match.group(1), '%d %b %Y').date()  # noqa: DTZ007
+        return dt.date(int(year), month, int(day))
     except ValueError:
         return None
 
 
-def acq_time(visu_pars):
+def acq_time(visu_pars, acqp=None):
     """A scan's acquisition time as a BIDS ``datetime``, or None.
 
     ``VisuAcqDate`` is when the acquisition started, which is what BIDS asks for --
     not ``VisuCreationDate`` (when the reconstruction was written) and not
     ``get_scan_time``'s ``scan_time``, which adds the duration and so is the end.
+    On legacy PV2/3 datasets without ``visu_pars``, falls back to ``ACQ_time``
+    or ``ACQ_abs_time``.
 
-    No sub-second part and no UTC offset: both are optional in the BIDS format and
-    Bruker's zone would be a guess.
+    String and ``pvtime_t`` struct timestamps carry scanner wall-clock time and
+    are emitted without a timezone suffix; a legacy integer ``ACQ_abs_time``
+    Unix epoch is in UTC and is emitted with the BIDS ``Z`` suffix so it is
+    never confused with local scanner wall-clock time.
     """
-    stamp = parse_datetime(get_value(visu_pars, 'VisuAcqDate'))
-    return stamp.strftime('%Y-%m-%dT%H:%M:%S') if stamp else None
+    raw = get_value(visu_pars, 'VisuAcqDate')
+    if raw is None and acqp is not None:
+        raw = get_value(acqp, 'ACQ_time')
+        if raw is None:
+            raw = get_value(acqp, 'ACQ_abs_time')
+    stamp = parse_datetime(raw)
+    if stamp is None:
+        return None
+    is_utc_epoch = isinstance(raw, (int, np.integer)) and not isinstance(raw, bool)
+    suffix = 'Z' if is_utc_epoch else ''
+    return stamp.strftime('%Y-%m-%dT%H:%M:%S') + suffix
 
 
 def session_date(subject):

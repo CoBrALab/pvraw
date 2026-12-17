@@ -83,14 +83,25 @@ class BaseMethods:
         """Reject non-image (spectroscopic/temporal) scans before the image pipeline.
 
         A frame is a conventional image only when every VisuCoreDimDesc entry is
-        'spatial'. Spectroscopy (PRESS/STEAM/ISIS/NSPECT/CSI/...) and temporal
-        data cannot become a NIfTI, and forcing them through the pipeline crashes
-        with opaque errors. VisuCoreDimDesc is read straight from visu_pars
-        because the full analysis itself fails on these scans; raising a clear,
-        catchable error matches the BrukerLoader path.
+        'spatial'. On legacy PV2.x-3.x datasets without ``visu_pars``, fall back
+        to ``ACQ_dim_desc`` / ``dataset.dim_type``. Spectroscopy and temporal data
+        cannot become a spatial NIfTI and are rejected with a clear error.
         """
-        dim_desc = get_value(scanobj.get_visu_pars(reco_id), 'VisuCoreDimDesc')
-        non_spatial = [str(d) for d in np.atleast_1d(dim_desc) if str(d) != 'spatial']
+        visu_pars = scanobj.get_visu_pars(reco_id)
+        if visu_pars is not None:
+            dim_desc = get_value(visu_pars, 'VisuCoreDimDesc')
+            non_spatial = [str(d) for d in np.atleast_1d(dim_desc) if str(d) != 'spatial']
+        else:
+            dataset = scanobj.get_dataset(reco_id)
+            acqp = dataset.parameters.get('acqp')
+            acq_desc = get_value(acqp, 'ACQ_dim_desc')
+            if acq_desc is not None:
+                non_spatial = [str(d).lower() for d in np.atleast_1d(acq_desc)
+                               if str(d).lower() != 'spatial']
+            else:
+                non_spatial = [str(d).lower() for d in dataset.dim_type
+                               if str(d).lower() not in ('spatial', 'frame')
+                               and not str(d).upper().startswith('FG_')]
         if non_spatial:
             raise UnexpectedError(
                 'non-image data (contains {}); skipped for NIfTI conversion'
