@@ -104,17 +104,19 @@ Anatomical scans are never claimed by a fieldmap, whatever you label them.
 
 ## Crop volumes off a series
 
-Set `Start` and `End` to the volume range you want kept. Both are indices into the
-series:
+Set `Start` and `End` to the volume range you want kept on a 4D series (for example,
+dropping initial volumes from a `bold` or `dwi` scan). Both are 0-based slice indices
+into the 4th (volume) axis:
 
 ```csv
 ScanID,modality,Start,End
-6,fieldmap,0,1
-6,magnitude,1,2
+8,bold,5,100
 ```
 
-This is how a two-echo field map is split into its `fieldmap` and `magnitude` parts —
-`bids_helper` writes those two rows for you.
+Two-echo field maps no longer use `Start`/`End` — `bids_helper` writes `fieldmap` and
+`magnitude` rows with blank `Start`/`End` and `bids_convert` selects each volume
+automatically by modality. Legacy datasheets that still carry `Start`/`End` on
+`fmap` rows remain accepted (the range is ignored with a warning).
 
 ## Get subject details into `participants.tsv`
 

@@ -23,19 +23,16 @@ if TYPE_CHECKING:
 
 class BaseMethods:
     def set_scale_mode(self, 
-                       scale_mode: Literal['header', 'apply'] | None = None):
+                       scale_mode: Literal['header', 'apply', 'none'] | None = None):
         self.scale_mode = scale_mode or 'header'
     
     @staticmethod
     def get_dataobj(scanobj:Scan,
                     reco_id:int | None = None,
                     scale_correction:bool = False):
-        data_dict = BaseMethods.get_data_dict(scanobj, reco_id)
-        dataobj = data_dict['data_array']
-        if scale_correction:
-            dataobj = BaseMethods._apply_scale(dataobj, data_dict['data_slope'],
-                                               data_dict['data_offset'])
-        return dataobj
+        return BaseMethods.get_data_dict(
+            scanobj, reco_id, scale_correction=scale_correction
+        )['data_array']
 
     @staticmethod
     def _apply_scale(dataobj: NDArray, slope, offset):
@@ -109,16 +106,19 @@ class BaseMethods:
 
     @staticmethod
     def get_data_dict(scanobj: Scan,
-                      reco_id: int | None = None):
+                      reco_id: int | None = None,
+                      scale_correction: bool = False):
         """The image array of one reconstruction, with one named axis per Frame Group.
 
         `brukerapi` returns the array already assembled -- frames folded into
-        their Frame Groups, in the word type the scanner wrote, in the order its
-        affine describes -- and names every axis (ADR 0002). All that is left is
-        to put the slice axis where the affine expects it.
+        their Frame Groups, in the word type the scanner wrote (or scaled when
+        ``scale_correction=True``, before Frame Group reshape and
+        ``disk_reverse_slice_order`` flip), in the order its affine describes --
+        and names every axis (ADR 0002). All that is left is to put the slice
+        axis where the affine expects it.
         """
         BaseMethods._ensure_image_data(scanobj, reco_id)
-        dataset = scanobj.get_dataset(reco_id, with_data=True)
+        dataset = scanobj.get_dataset(reco_id, with_data=True, scale=scale_correction)
         labels = axis_labels(dataset)
         dataarray = dataset.data
         if dataarray.ndim > len(labels):
@@ -170,7 +170,7 @@ class BaseMethods:
     def update_nifti1header(scanobj: Scan, 
                             nifti1image: Nifti1Image, 
                             reco_id: int | None = None, 
-                            scale_mode: Literal['header', 'apply'] | None = None):
+                            scale_mode: Literal['header', 'apply', 'none'] | None = None):
         scaninfo = scanobj.get_scaninfo(reco_id) if reco_id is not None else scanobj.info
         scale_mode = scale_mode or 'header'
         return Header(scaninfo=scaninfo, nifti1image=nifti1image, scale_mode=scale_mode).get()
@@ -178,24 +178,26 @@ class BaseMethods:
     @staticmethod
     def get_nifti1image(scanobj: Scan, 
                         reco_id: int | None = None, 
-                        scale_mode: Literal['header', 'apply'] | None = None,
+                        scale_mode: Literal['header', 'apply', 'none'] | None = None,
                         subj_type: str | None = None, 
                         subj_position: str | None = None) -> Nifti1Image | list[Nifti1Image] | None:
         scale_mode = scale_mode or 'header'
-        # Fetch the data dict once (a 2dseq load is not cached) so we get the
-        # axis labels alongside the array; the labels drive multi-volume
-        # grouping in _assemble_nifti1image.
-        data_dict = BaseMethods.get_data_dict(scanobj, reco_id)
+        BaseMethods._ensure_image_data(scanobj, reco_id)
+        # Inspect cached properties first to decide whether scaling must be
+        # baked into pixel data so 2dseq is only read once and `brukerapi`
+        # scales frames before Frame Group reshape, disk_reverse_slice_order
+        # flip, and slice-axis swap (ADR 0002). Scalar 'header' scaling stays
+        # in scl_slope/scl_inter; 'none' leaves stored values unscaled.
+        props = scanobj.get_dataset(reco_id, with_data=False)
+        slope = collapse_scale(props.slope)
+        offset = collapse_scale(props.offset)
+        bake_scale = (scale_mode != 'none'
+                      and (scale_mode == 'apply'
+                           or bool(np.ndim(slope))
+                           or bool(np.ndim(offset))))
+        data_dict = BaseMethods.get_data_dict(scanobj, reco_id, scale_correction=bake_scale)
         dataobj = data_dict['data_array']
-        slope, offset = data_dict['data_slope'], data_dict['data_offset']
-        # Bake scaling into the data when asked ('apply') or when the factors
-        # are per-frame arrays a scalar NIfTI header cannot hold; scalar
-        # 'header' scaling is left for update_nifti1header to write. 'none'
-        # writes the stored values with no scaling at all.
-        header_scale_mode = scale_mode
-        if scale_mode != 'none' and (scale_mode == 'apply' or np.ndim(slope) or np.ndim(offset)):
-            dataobj = BaseMethods._apply_scale(dataobj, slope, offset)
-            header_scale_mode = 'apply'
+        header_scale_mode = 'apply' if bake_scale else scale_mode
         affine = BaseMethods.get_affine(scanobj=scanobj,
                                         reco_id=reco_id,
                                         subj_type=subj_type,

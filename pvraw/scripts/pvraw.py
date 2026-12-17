@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -597,8 +598,10 @@ def main():
 
                         filtered_dset = completeFieldsCreateFolders(df, filtered_dset, dset, include_session, root_path, subj_code)
 
-                        list_tested_fn = []
+                        run_assignments = resolveRunAssignments(filtered_dset)
+                        conflict_tested = set()
                         converted_any = False
+                        from ..lib import bids as _bids_mod
                         # Converting data according to the updated sheet
                         print(f'Converting {dname}...')
 
@@ -614,70 +617,56 @@ def main():
                                 except Exception as e:
                                     report_conversion_error(row.ScanID, row.RecoID, e)
                                 continue
-                            temp_fname = f'{row.FileName}_{row.modality}'
-                            if temp_fname not in list_tested_fn:
-                                list_tested_fn.append(temp_fname)
-                                # filter the DataFrame that has same filename (updated without run)
-                                fn_filter = filtered_dset.loc[:, 'FileName'].isin([row.FileName])
-                                fn_df = filtered_dset[fn_filter].reset_index(drop=True)
 
-                                # filter specific modality from above DataFrame
-                                md_filter = fn_df.loc[:, 'modality'].isin([row.modality])
-                                md_df = fn_df[md_filter].reset_index(drop=True)
+                            claim_key = None
+                            existing_files = (set(os.listdir(row.Dir))
+                                              if (row.Dir and os.path.isdir(row.Dir)) else set())
+                            try:
+                                row_entities = dict(row.Entities) if isinstance(row.Entities, dict) else None
+                                if pd.notnull(row.run):
+                                    bids_validation(df, int(row['index']) if 'index' in row else i,
+                                                    'run', row.run, 3, dtype=int)
+                                run_val = run_assignments.get(i)
+                                if run_val is not None:
+                                    if row_entities is not None:
+                                        row_entities['run'] = run_val
+                                    fname = f'{row.FileName}_run-{run_val}'
+                                else:
+                                    fname = f'{row.FileName}'
 
-                                conflict_tested = []
-                                from ..lib import bids as _bids_mod
-                                for j, sub_row in md_df.iterrows():
-                                    claim_key = None
-                                    try:
-                                        row_entities = dict(sub_row.Entities) if isinstance(sub_row.Entities, dict) else None
-                                        if len(md_df) > 1:
-                                            if pd.isnull(sub_row.run):
-                                                run_val = str(j + 1).zfill(2)
-                                            else:
-                                                bids_validation(df, int(sub_row['index']) if 'index' in sub_row else i,
-                                                                'run', sub_row.run, 3, dtype=int)
-                                                run_val = str(int(sub_row.run)).zfill(2)
-                                            if row_entities is not None:
-                                                row_entities['run'] = run_val
-                                            fname = f'{sub_row.FileName}_run-{run_val}'
-                                        elif pd.notnull(sub_row.run):
-                                            bids_validation(df, int(sub_row['index']) if 'index' in sub_row else i,
-                                                            'run', sub_row.run, 3, dtype=int)
-                                            run_val = str(int(sub_row.run)).zfill(2)
-                                            if row_entities is not None:
-                                                row_entities['run'] = run_val
-                                            fname = f'{sub_row.FileName}_run-{run_val}'
-                                        else:
-                                            fname = f'{sub_row.FileName}'
+                                stem_preview = (_bids_mod.build_stem(row_entities, str(row.modality))
+                                                if row_entities is not None
+                                                else f'{fname}_{row.modality}')
+                                conflict_key = (row.Dir, stem_preview)
+                                if conflict_key in conflict_tested:
+                                    raise ValueConflictInField(
+                                        f'ScanID:[{row.ScanID}] Conflict error. '
+                                        'The [run] index value must be unique '
+                                        'among the scans with the same modality.')
+                                conflict_tested.add(conflict_key)
 
-                                        stem_preview = (_bids_mod.build_stem(row_entities, str(sub_row.modality))
-                                                        if row_entities is not None
-                                                        else f'{fname}_{sub_row.modality}')
-                                        if stem_preview in conflict_tested:
-                                            raise ValueConflictInField(
-                                                f'ScanID:[{sub_row.ScanID}] Conflict error. '
-                                                'The [run] index value must be unique '
-                                                'among the scans with the same modality.')
-                                        conflict_tested.append(stem_preview)
-
-                                        claim_key = os.path.join(sub_row.Dir, stem_preview)
-                                        claimOutput(claimed, claim_key, rawdata)
-                                        written = build_bids_json(
-                                            dset, sub_row, fname, json_fname,
-                                            scale_mode=scale_mode, entities=row_entities)
-                                        recordScanRows(
-                                            scan_rows, root_path, dset, sub_row, include_session,
-                                            written)
-                                        if written:
-                                            converted_any = True
-                                    except Exception as e:
-                                        # Roll back claim if conversion failed before output completed.
-                                        if claim_key is not None and claimed.get(claim_key) == rawdata:
-                                            del claimed[claim_key]
-                                        # One scan failing to convert must not abort the whole
-                                        # study's BIDS conversion. Report the exact failing sub_row.
-                                        report_conversion_error(sub_row.ScanID, sub_row.RecoID, e)
+                                claim_key = os.path.join(row.Dir, stem_preview)
+                                claimOutput(claimed, claim_key, rawdata)
+                                written = build_bids_json(
+                                    dset, row, fname, json_fname,
+                                    scale_mode=scale_mode, entities=row_entities)
+                                recordScanRows(
+                                    scan_rows, root_path, dset, row, include_session,
+                                    written)
+                                if written:
+                                    converted_any = True
+                            except Exception as e:
+                                # Clean up any partial files written by the failed row before
+                                # releasing the output claim so no orphan stays on disk.
+                                if row.Dir and os.path.isdir(row.Dir):
+                                    for created in set(os.listdir(row.Dir)) - existing_files:
+                                        with contextlib.suppress(OSError):
+                                            os.unlink(os.path.join(row.Dir, created))
+                                if claim_key is not None and claimed.get(claim_key) == rawdata:
+                                    del claimed[claim_key]
+                                # One scan failing to convert must not abort the whole
+                                # study's BIDS conversion. Report the exact failing row.
+                                report_conversion_error(row.ScanID, row.RecoID, e)
 
                         # Record the participant only if at least one scan actually
                         # converted; otherwise participants.tsv would list a subject
@@ -945,6 +934,112 @@ def generateModalityAgnosticFiles(root_path, json_fname):
     # produces no rows at all, and a sidecar written up front would then be left
     # describing a table that does not exist (SIDECAR_WITHOUT_DATAFILE).
 
+
+
+def resolveRunAssignments(filtered_dset):
+    """Assign BIDS ``run-`` labels consistently per ``(ScanID, RecoID)`` source.
+
+    Colliding rows (identical directory, non-run entities including ``part``,
+    and suffix) receive distinct zero-padded ``run`` indices. The assigned run
+    is then propagated to every sibling row produced by the same
+    ``(ScanID, RecoID)`` source (e.g. ``part-real``/``part-imag`` halves of an
+    ``FG_COMPLEX`` reconstruction, dual-frame ``fieldmap``/``magnitude``, or
+    sibling DTI derived maps), and between companion ``fieldmap``/``magnitude``
+    reconstructions so paired files always share the same ``run-`` label.
+    """
+    import pandas as pd
+
+    valid = []
+    meta = {}
+    assigned = {}
+    source_runs = {}
+
+    for idx, row in filtered_dset.iterrows():
+        if pd.isnull(row.FileName) or pd.isnull(row.modality):
+            continue
+        valid.append(idx)
+        entities = dict(row.Entities) if isinstance(row.Entities, dict) else None
+        if entities is not None:
+            base_entities = tuple(sorted(
+                (k, str(v)) for k, v in entities.items() if k not in ('part', 'run')
+            ))
+            part = entities.get('part')
+        else:
+            base_entities = str(row.FileName)
+            part = None
+        base_key = (str(row.Dir), base_entities)
+        modality = str(row.modality)
+        exact_key = (base_key, part, modality)
+        source_key = (row.ScanID, row.RecoID, base_key)
+        meta[idx] = (row.ScanID, base_key, modality, exact_key, source_key)
+
+        explicit = None
+        if 'run' in row and pd.notnull(row.run):
+            with contextlib.suppress(TypeError, ValueError):
+                explicit = str(int(row.run)).zfill(2)
+        assigned[idx] = explicit
+        if explicit is not None:
+            source_runs.setdefault(source_key, explicit)
+
+    # 1. Assign runs for every colliding (Dir, entities-with-part, modality) group.
+    exact_groups = {}
+    for idx in valid:
+        exact_groups.setdefault(meta[idx][3], []).append(idx)
+
+    for idxs in exact_groups.values():
+        if len(idxs) <= 1:
+            continue
+        used = {assigned[i] for i in idxs if assigned[i] is not None}
+        for idx in idxs:
+            if assigned[idx] is not None:
+                continue
+            src = meta[idx][4]
+            if src in source_runs and source_runs[src] not in used:
+                val = source_runs[src]
+            else:
+                n = 1
+                while str(n).zfill(2) in used:
+                    n += 1
+                val = str(n).zfill(2)
+            assigned[idx] = val
+            used.add(val)
+            source_runs.setdefault(src, val)
+
+    # 2. Propagate each source reconstruction's run to all its sibling rows.
+    for idx in valid:
+        if assigned[idx] is None:
+            src = meta[idx][4]
+            if src in source_runs:
+                assigned[idx] = source_runs[src]
+
+    # 3. Keep BIDS Case 3 fieldmap + magnitude companions on the same run.
+    scan_mag_runs = {}
+    scan_fm_runs = {}
+    base_mag_runs = {}
+    for idx in valid:
+        scan_id, base_key, modality, _, _ = meta[idx]
+        if modality == 'magnitude':
+            base_mag_runs.setdefault(base_key, []).append(assigned[idx])
+            if assigned[idx] is not None:
+                scan_mag_runs.setdefault((scan_id, base_key), assigned[idx])
+        elif modality == 'fieldmap' and assigned[idx] is not None:
+            scan_fm_runs.setdefault((scan_id, base_key), assigned[idx])
+
+    for idx in valid:
+        if assigned[idx] is not None:
+            continue
+        scan_id, base_key, modality, _, _ = meta[idx]
+        if modality == 'fieldmap':
+            if (scan_id, base_key) in scan_mag_runs:
+                assigned[idx] = scan_mag_runs[(scan_id, base_key)]
+            else:
+                mags = base_mag_runs.get(base_key, [])
+                if mags and all(r is not None for r in mags):
+                    assigned[idx] = mags[0]
+        elif modality == 'magnitude' and (scan_id, base_key) in scan_fm_runs:
+            assigned[idx] = scan_fm_runs[(scan_id, base_key)]
+
+    return assigned
 
 
 def claimOutput(claimed, stem, rawdata):

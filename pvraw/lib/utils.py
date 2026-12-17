@@ -358,6 +358,7 @@ def _stem_for(fname, modality, entities=None, **extra_entities):
 
 def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, scale_mode='header'):
     """Extract one real/imag part along the ``complex`` axis without flattening them together."""
+    from pvraw.api.helper.base import collapse_scale
     from pvraw.app.tonifti.base import BaseMethods
 
     from . import bids
@@ -370,14 +371,17 @@ def _extract_complex_part_nifti(dset, scan_id, reco_id, part_label, scale_mode='
             f"(available: {parts}).")
     part_idx = parts.index(part_label)
     scanobj = dset._scan_bridge(scan_id, reco_id)
-    data_dict = BaseMethods.get_data_dict(scanobj, reco_id)
+    props = scanobj.get_dataset(reco_id, with_data=False)
+    slope = collapse_scale(props.slope)
+    offset = collapse_scale(props.offset)
+    bake_scale = (scale_mode != 'none'
+                  and (scale_mode == 'apply'
+                       or bool(np.ndim(slope))
+                       or bool(np.ndim(offset))))
+    data_dict = BaseMethods.get_data_dict(scanobj, reco_id, scale_correction=bake_scale)
     labels = list(data_dict['axis_labels'])
     dataobj = data_dict['data_array']
-    slope, offset = data_dict['data_slope'], data_dict['data_offset']
-    header_scale_mode = scale_mode
-    if scale_mode != 'none' and (scale_mode == 'apply' or np.ndim(slope) or np.ndim(offset)):
-        dataobj = BaseMethods._apply_scale(dataobj, slope, offset)
-        header_scale_mode = 'apply'
+    header_scale_mode = 'apply' if bake_scale else scale_mode
     complex_axis = labels.index('complex')
     dataobj = np.take(dataobj, part_idx, axis=complex_axis)
     labels.pop(complex_axis)
@@ -433,6 +437,19 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
         crop = None
     modality = str(row.modality)
 
+    # Legacy 1.2.0 datasheets used Start/End (e.g. 0,1 and 1,2) to split dual-frame
+    # fieldmap/magnitude rows. Fieldmap/magnitude selection is now automatic by
+    # modality; ignore Start/End with a warning so existing datasheets still convert.
+    if crop is not None and modality in ('fieldmap', 'magnitude', 'magnitude1', 'magnitude2'):
+        warnings.warn(
+            f'ScanID:[{row.ScanID}] RecoID:[{row.RecoID}] ({modality}): ignoring '
+            f'Start/End={crop} on fieldmap row; fieldmap/magnitude volumes are now '
+            'selected automatically by modality.',
+            UserWarning,
+            stacklevel=2,
+        )
+        crop = None
+
     row_part = (str(row.part).strip().lower()
                 if (hasattr(row, 'part') and pd.notnull(row.part)) else None)
     axis_labels = dset.get_axis_labels(row.ScanID, row.RecoID)
@@ -462,6 +479,10 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
         # BIDS states T1map/T2map/T2starmap "In seconds (s)" while ParaVision fits
         # in ms. Bake Bruker's scl_slope/scl_inter first ('apply'), then scale to
         # seconds, clearing scl_slope/scl_inter and recomputing cal_min/cal_max.
+        if crop is not None:
+            raise InvalidApproach(
+                f'ScanID:[{row.ScanID}] RecoID:[{row.RecoID}] ({modality}): '
+                'Start/End cropping is not supported on derived parametric map rows.')
         visu_pars = dset.get_visu_pars(row.ScanID, row.RecoID)
         found = derived.isa_map(visu_pars, method=dset.get_method(row.ScanID))
         if found is None:
@@ -469,18 +490,24 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                 f'ScanID:[{row.ScanID}] RecoID:[{row.RecoID}] is labelled '
                 f'{row.modality} but carries no recognisable ISA relaxation map.')
         index, _, scale = found
-        stack = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode='apply')
-        stack = stack[0] if isinstance(stack, list) else stack
-        volume = np.asarray(stack.get_fdata(), dtype=np.float32)[..., index] * scale
-        current = _stem_for(fname, modality, entities=entities)
-        out_path = os.path.join(row.Dir, f'{current}.nii.gz')
-        _write_parametric_volume(volume, stack.affine, out_path)
-        written.append(out_path)
-        dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir, metadata=ref,
-                       num_slices=volume.shape[2] if volume.ndim >= 3 else 1)
+        stack = dset.get_niftiobj(row.ScanID, row.RecoID, crop=None, scale_mode='apply')
+        packs = stack if isinstance(stack, list) else [stack]
+        for i, pack in enumerate(packs):
+            chunk_label = str(i + 1).zfill(2) if len(packs) > 1 else None
+            volume = np.asarray(pack.get_fdata(), dtype=np.float32)[..., index] * scale
+            current = _stem_for(fname, modality, entities=entities, chunk=chunk_label)
+            out_path = os.path.join(row.Dir, f'{current}.nii.gz')
+            _write_parametric_volume(volume, pack.affine, out_path)
+            written.append(out_path)
+            dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir, metadata=ref,
+                           num_slices=volume.shape[2] if volume.ndim >= 3 else 1)
     elif modality in derived.DTI_SUFFIXES:
         # BIDS 1.11.2 raw dwi/ScannerDerivatives (FA, ADC, S0map, trace, ...):
         # single 3D map extracted from ParaVision's FG_DTI stack, no bval/bvec.
+        if crop is not None:
+            raise InvalidApproach(
+                f'ScanID:[{row.ScanID}] RecoID:[{row.RecoID}] ({modality}): '
+                'Start/End cropping is not supported on derived DTI map rows.')
         visu_pars = dset.get_visu_pars(row.ScanID, row.RecoID)
         maps = {sfx: idx for idx, sfx in derived.dti_maps(visu_pars)}
         if modality not in maps:
@@ -488,15 +515,17 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
                 f'ScanID:[{row.ScanID}] RecoID:[{row.RecoID}] is labelled '
                 f'{row.modality} but carries no matching FG_DTI element.')
         index = maps[modality]
-        stack = dset.get_niftiobj(row.ScanID, row.RecoID, crop=crop, scale_mode='apply')
-        stack = stack[0] if isinstance(stack, list) else stack
-        volume = np.asarray(stack.get_fdata(), dtype=np.float32)[..., index]
-        current = _stem_for(fname, modality, entities=entities)
-        out_path = os.path.join(row.Dir, f'{current}.nii.gz')
-        _write_parametric_volume(volume, stack.affine, out_path)
-        written.append(out_path)
-        dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir, metadata=ref,
-                       num_slices=volume.shape[2] if volume.ndim >= 3 else 1)
+        stack = dset.get_niftiobj(row.ScanID, row.RecoID, crop=None, scale_mode='apply')
+        packs = stack if isinstance(stack, list) else [stack]
+        for i, pack in enumerate(packs):
+            chunk_label = str(i + 1).zfill(2) if len(packs) > 1 else None
+            volume = np.asarray(pack.get_fdata(), dtype=np.float32)[..., index]
+            current = _stem_for(fname, modality, entities=entities, chunk=chunk_label)
+            out_path = os.path.join(row.Dir, f'{current}.nii.gz')
+            _write_parametric_volume(volume, pack.affine, out_path)
+            written.append(out_path)
+            dset.save_json(row.ScanID, row.RecoID, current, dir=row.Dir, metadata=ref,
+                           num_slices=volume.shape[2] if volume.ndim >= 3 else 1)
     else:
         if is_complex_split:
             niiobj = _extract_complex_part_nifti(
