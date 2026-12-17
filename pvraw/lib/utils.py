@@ -414,8 +414,12 @@ def build_bids_json(dset, row, fname, json_path, scale_mode='header', intended_f
             if re.search('dwi', row.modality, re.IGNORECASE):
                 # DTI parameter (FSL style); one bval/bvec per written volume
                 nvol = nii.shape[3] if nii.ndim >= 4 else 1
-                dset.save_bdata(row.ScanID, current, dir=row.Dir, reco_id=row.RecoID,
-                                num_volumes=nvol)
+                bkwargs = {'dir': row.Dir, 'reco_id': row.RecoID, 'num_volumes': nvol}
+                if crop is not None:
+                    bkwargs['crop'] = crop
+                if len(chunks) > 1:
+                    bkwargs['pack_idx'] = i
+                dset.save_bdata(row.ScanID, current, **bkwargs)
             # magnitude data does not require JSON (BIDS)
             # ASL needs a volume-by-volume context file next to the image. Without
             # it the validator silently skips ELEVEN checks: aslcontext is an
@@ -532,6 +536,8 @@ def save_meta_files(study, args, scan_id, reco_id, output_fname, written=None):
             bkwargs = {'reco_id': reco_id}
             if nvol is not None:
                 bkwargs['num_volumes'] = nvol
+            if not is_me and len(entries) > 1:
+                bkwargs['pack_idx'] = idx
             study.save_bdata(scan_id, stem, **bkwargs)
         try:
             jkwargs = {}

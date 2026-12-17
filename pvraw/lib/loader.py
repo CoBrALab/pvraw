@@ -538,17 +538,18 @@ class BrukerLoader:
             bvecs[0, :] = -bvecs[0, :]
         return bvecs
 
-    def get_bdata(self, scan_id, reco_id=None, *, voxel_frame=False):
+    def get_bdata(self, scan_id, reco_id=None, *, voxel_frame=False, pack_idx=0):
         """Return ``(bvals, bvecs)`` for a diffusion scan.
 
         With ``voxel_frame=False`` (legacy default), returns the raw normalized
         method ``(PVM_DwEffBval, PVM_DwGradVec)``. With ``voxel_frame=True``,
-        derives voxel-frame FSL/BIDS ``.bvec`` from the DICOM-LPS diffusion
-        B-matrix (``VisuAcqDiffusionBMatrix`` / ``PVM_DwBMatPat``) projected
-        through ``brukerapi``'s LPS affine (invariant to subject pose and
-        quadruped frame), falling back to ``PVM_DwBMat`` / ``PVM_DwGradVec``
-        with transposition and slice-order transforms on PV5.1, and applying
-        the FSL radiological x-flip when ``det(final_affine[:3, :3]) > 0``.
+        derives voxel-frame FSL/BIDS ``.bvec`` for slice package ``pack_idx``
+        from the DICOM-LPS diffusion B-matrix (``VisuAcqDiffusionBMatrix`` /
+        ``PVM_DwBMatPat``) projected through ``brukerapi``'s per-package LPS
+        affine (invariant to subject pose and quadruped frame), falling back to
+        ``PVM_DwBMat`` / ``PVM_DwGradVec`` with transposition and slice-order
+        transforms on PV5.1, and applying the FSL radiological x-flip when
+        ``det(final_affine[:3, :3]) > 0``.
         """
         method = self.get_method(scan_id)
         if not voxel_frame:
@@ -566,7 +567,11 @@ class BrukerLoader:
         transp = get_value(visu_pars, 'VisuCoreTransposition')
         if transp is None:
             transp = get_value(reco, 'RECO_transposition')
-        t0 = int(np.atleast_1d(transp)[0]) if transp is not None else 0
+        if transp is not None:
+            transp_arr = np.atleast_1d(transp)
+            t0 = int(transp_arr[min(pack_idx, len(transp_arr) - 1)])
+        else:
+            t0 = 0
         rev = 'reverse' in str(get_value(visu_pars, 'VisuCoreDiskSliceOrder') or '').lower()
         t_mat = np.diag([-1.0, -1.0, -1.0 if rev else 1.0])
         if t0 == 1:
@@ -582,7 +587,7 @@ class BrukerLoader:
         if bpat is not None:
             try:
                 ds = self._study.get_scan(scan_id).get_dataset(rid)
-                aff_bapi = np.asarray(ds.affine_of_package(0), dtype=float)
+                aff_bapi = np.asarray(ds.affine_of_package(pack_idx), dtype=float)
                 r_bapi = aff_bapi[:3, :3]
                 norms = np.linalg.norm(r_bapi, axis=0)
                 norms[norms == 0] = 1.0
@@ -608,7 +613,7 @@ class BrukerLoader:
             if direct:
                 try:
                     ds = self._study.get_scan(scan_id).get_dataset(rid)
-                    aff_bapi = np.asarray(ds.affine_of_package(0), dtype=float)
+                    aff_bapi = np.asarray(ds.affine_of_package(pack_idx), dtype=float)
                     bvecs = self._reorient_bvecs(gvecs_raw, aff_bapi)
                 except Exception:
                     bvecs = gvecs_raw
@@ -619,29 +624,58 @@ class BrukerLoader:
         try:
             final_affine = self.get_affine(scan_id, rid)
             if isinstance(final_affine, list):
-                final_affine = final_affine[0]
+                final_affine = final_affine[min(pack_idx, len(final_affine) - 1)]
             bvecs = self._apply_fsl_handedness(bvecs, final_affine)
         except Exception as exc:
             warnings.warn('Could not determine NIfTI handedness for b-vectors '
                           f'({exc}); skipping FSL x-flip.', UserWarning)
         return bvals, bvecs
 
-    def save_bdata(self, scan_id, filename, dir='./', reco_id=1, num_volumes=None, crop=None):
-        bvals, bvecs = self.get_bdata(scan_id, reco_id=reco_id, voxel_frame=True)
+    def save_bdata(self, scan_id, filename, dir='./', reco_id=1, num_volumes=None, crop=None,
+                   pack_idx=0):
+        bvals, bvecs = self.get_bdata(scan_id, reco_id=reco_id, voxel_frame=True,
+                                      pack_idx=pack_idx)
+        # A multi-cycle/repetition DWI keeps every repeat as a separate volume, so
+        # the image holds an integer multiple of the per-direction gradient count
+        # with the diffusion block repeated per cycle (FG_CYCLE is the outer frame
+        # group). Tile to the full acquired sequence BEFORE slicing ``crop`` so
+        # crop indices match the NIfTI volume axis (BIDS VOLUME_COUNT_MISMATCH).
+        if len(bvals):
+            total_volumes = None
+            if crop is not None:
+                try:
+                    fgs = self.get_frame_groups(scan_id, reco_id)
+                except Exception:
+                    fgs = ()
+                vol_prod = 1
+                for name, size in fgs:
+                    if name not in ('slice', 'echo'):
+                        vol_prod *= int(size)
+                if vol_prod > len(bvals):
+                    total_volumes = vol_prod
+                if total_volumes is None:
+                    try:
+                        nr = (
+                            get_value(self.get_method(scan_id), 'PVM_NRepetitions')
+                            or get_value(self.get_acqp(scan_id), 'NR')
+                        )
+                    except Exception:
+                        nr = None
+                    if nr is not None and int(nr) > 1:
+                        total_volumes = len(bvals) * int(nr)
+            elif num_volumes:
+                total_volumes = num_volumes
+
+            if total_volumes and total_volumes > len(bvals) \
+                    and total_volumes % len(bvals) == 0:
+                reps = total_volumes // len(bvals)
+                bvals = np.tile(bvals, reps)
+                bvecs = np.tile(bvecs, reps)
+
         if crop is not None:
             sl = slice(crop[0], crop[1])
             bvals = bvals[sl]
             bvecs = bvecs[:, sl]
-        # A multi-cycle/repetition DWI keeps every repeat as a separate volume, so
-        # the image holds an integer multiple of the per-direction gradient count
-        # with the diffusion block repeated per cycle (FG_CYCLE is the outer frame
-        # group). Tile bval/bvec to one entry per volume so they match the NIfTI
-        # (a per-direction count vs a multi-volume image is BIDS VOLUME_COUNT_MISMATCH).
-        if num_volumes and len(bvals) and num_volumes > len(bvals) \
-                and num_volumes % len(bvals) == 0:
-            reps = num_volumes // len(bvals)
-            bvals = np.tile(bvals, reps)
-            bvecs = np.tile(bvecs, reps)
         output_path = os.path.join(dir, filename)
 
         with open(f'{output_path}.bval', 'w') as bval_fobj:
@@ -1146,18 +1180,9 @@ class BrukerLoader:
     # DTI
     @staticmethod
     def _get_bdata(method):
-        """Extract, format, and return diffusion bval and bvec"""
-        bvals = np.array(get_value(method, 'PVM_DwEffBval'))
-        bvecs = np.array(np.asarray(get_value(method, 'PVM_DwGradVec')).T)
-        # Correct for single b-vals
-        if np.size(bvals) < 2:
-            bvals = np.array([bvals])
-        # Normalize bvecs
-        bvecs_axis = 0
-        bvecs_L2_norm = np.atleast_1d(np.linalg.norm(bvecs, 2, bvecs_axis))
-        bvecs_L2_norm[bvecs_L2_norm < 1e-15] = 1
-        bvecs = bvecs / np.expand_dims(bvecs_L2_norm, bvecs_axis)
-        return bvals, bvecs
+        """Extract, format, and return diffusion bval and bvec."""
+        from pvraw.api.helper.diffusion import extract_bdata
+        return extract_bdata(method)
 
     @staticmethod
     def _get_dim_info(visu_pars, dataset=None):
